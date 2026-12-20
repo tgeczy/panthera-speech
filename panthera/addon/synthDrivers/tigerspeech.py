@@ -634,6 +634,8 @@ class SynthDriver(MacSpeechDriver):
             # dropped now (#43) -- and an empty request held the host for its
             # quiet-period fallback, 3 to 5 s of nothing.
             return b""
+        #: Whether the host answered this request at all; see the `except`.
+        answered = False
         try:
             proc = self._host()
             v = voice.encode("utf-8")
@@ -668,6 +670,7 @@ class SynthDriver(MacSpeechDriver):
             magic, status = struct.unpack("<Ii", _readExactly(proc.stdout, 8))
             if magic != RSP_MAGIC:
                 raise IOError("bad response magic %08x" % magic)
+            answered = True
             feeding = True
             while True:
                 (n,) = struct.unpack("<I", _readExactly(proc.stdout, 4))
@@ -697,7 +700,18 @@ class SynthDriver(MacSpeechDriver):
                     except Exception:
                         pass
                     self._proc = None
-            if sink is not None and self._streaming:
+            if (sink is not None and self._streaming and not answered
+                    and not self._stopped):
+                # **Only a host that never answered** (panthera-speech#32).
+                # One that sent its header and then went away understood the
+                # request perfectly: the host ends itself mid-response by
+                # design, on an engine fault and when a cancelled utterance's
+                # audio will not settle, and `terminate()` closes the pipe
+                # under a render.  Every one of those used to land here, turn
+                # streaming off for the session and tell the user to reinstall.
+                # The shared body has made this distinction since it had a
+                # host to retire.
+                #
                 # A host that does not know 'TGR4' exits rather than answer it,
                 # which arrives here as a closed pipe.  Left alone this repeats
                 # for every utterance -- respawn, refuse, respawn -- and the

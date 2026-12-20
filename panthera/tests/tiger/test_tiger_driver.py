@@ -1129,3 +1129,38 @@ def test_tiger_says_nothing_at_once_for_text_that_is_only_zero_width():
         raise AssertionError("an empty utterance was sent to the host")
     d._host = no_host
     assert d._render(u"\u200b\ufeff", 180, "Fred") == b""
+
+
+def test_a_host_that_dies_mid_utterance_does_not_turn_streaming_off(driver):
+    """panthera-speech#32.  A host that cannot stream never answers a streamed
+    request; one that has answered and then dies is a different fault.  The
+    host ends itself mid-response by design -- on an engine fault, and when a
+    cancelled utterance's audio does not settle -- and every such exit was
+    taken for the first kind: streaming went off for the rest of the session,
+    so long text arrived whole and seconds late, and the log told the user to
+    reinstall a perfectly good add-on.
+    """
+    from logHandler import log
+    _warm(driver)
+    proc = driver._proc
+    del log.messages[:]
+    got = []
+
+    def sink(chunk):
+        got.append(chunk)
+        proc.kill()                     # after its first chunk of audio
+        return True
+
+    long = "The quick brown fox jumps over the lazy dog. " * 20
+    assert driver._render(long, driver._wpm(), driver._get_voice(),
+                          sink=sink) is None
+    assert got, "the host was meant to die after answering"
+    assert driver._streaming, "one host that died turned streaming off"
+    assert not [m for level, m in log.messages
+                if level == "warning" and "reinstall" in m]
+
+    # And the next utterance arrives in pieces, from a new host.
+    chunks = []
+    assert driver._render(long, driver._wpm(), driver._get_voice(),
+                          sink=lambda c: chunks.append(c) or True) == b""
+    assert len(chunks) > 1
