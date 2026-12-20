@@ -104,8 +104,27 @@ object PantheraText {
         // complete request, as the NVDA streaming driver does: sentence breaks
         // inside one utterance are where Alex composes breaths and pauses.
         // Synthetic utterance boundaries lose them, and also reset input modes.
-        return listOf(prepared)
+        //
+        // Nothing at all, when preparing left nothing to say -- see `speakable`.
+        return if (speakable(bytes(prepared))) listOf(prepared) else emptyList()
     }
+
+    /** Whether the engine would have anything to do with these bytes.
+     *
+     * **An empty request is not a short one: the engine never finishes it**
+     * (panthera-speech#53).  TalkBack moving by character through an emoji
+     * hands over a lone joiner, a skin-tone modifier or a variation selector,
+     * which describe to nothing; a bare `[[...]]` is removed when commands
+     * are off.  The service looked only at the raw text for blankness, so
+     * these went to the engine as zero bytes, and it sat for its whole
+     * timeout: measured on a phone through the real TTS service, 10.7 s each
+     * and then ERROR_SYNTHESIS, with TalkBack silent meanwhile.
+     *
+     * Spaces alone do come back at once, but say nothing either -- a word
+     * MacRoman cannot spell is all spaces -- so they are not sent.  A command
+     * is not blank: `[[slnc 500]]` with commands accepted is a pause. */
+    fun speakable(bytes: ByteArray): Boolean =
+        bytes.any { val b = it.toInt() and 0xFF; b > 0x20 && b != 0xCA }
 
     /** One utterance, described and encoded, for callers that do not stream. */
     fun forEngine(text: String): ByteArray = MacRoman.encode(Emoji.describe(text, true))
