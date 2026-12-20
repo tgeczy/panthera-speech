@@ -699,6 +699,7 @@ class EngineSmokeTest : Instrumentation() {
         if (zipImport == "pick") { ZipImportCheck.pick(this, zipName); return }
         if (zipImport == "true") { ZipImportCheck.run(this); return }
         if (latency == "lifecycle") { PantheraWorkerCheck.run(this); return }
+        if (latency == "gate") { PantheraWorkerCheck.runGate(this); return }
         if (latency == "reuse") { PantheraWorkerCheck.runReuse(this); return }
         if (latency == "completion") { PantheraWorkerCheck.runCompletionProbe(this); return }
         if (latency == "handoff") { PantheraWorkerCheck.runHandoffProbe(this); return }

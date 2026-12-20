@@ -52,6 +52,42 @@ class ProtectedStorageTest {
         assertTrue(seen.all { it.second == moved })
     }
 
+    /** The last step is the caller's to run, with the copy proven and nothing
+     * replaced yet: the engine runs it with the generation's worker stopped
+     * and none able to start.  Both the folder being replaced and the one
+     * being moved away may be mapped by a worker (panthera-speech#41). */
+    @Test fun theSwapIsHandedOverOnceWithBothFoldersStillWhole() {
+        val inbox = temp.newFolder("inbox")
+        val protected = File(temp.newFolder("protected"), "panthera-data")
+        val stale = File(protected, "lion/old-engine").apply { parentFile.mkdirs(); writeText("old") }
+        val files = fakeGeneration(inbox, "lion")
+        val first = files.keys.first()
+        val seen = ArrayList<String>()
+        ProtectedStorage.move(inbox, "lion", protected, { _, _ -> }, { false }) { swap ->
+            seen.add("before old=${stale.exists()} source=${File(inbox, "lion").exists()} " +
+                "new=${File(protected, "lion/$first").exists()}")
+            swap()
+            seen.add("after old=${stale.exists()} source=${File(inbox, "lion").exists()} " +
+                "new=${File(protected, "lion/$first").exists()}")
+        }
+        assertEquals(listOf("before old=true source=true new=false",
+                            "after old=false source=false new=true"), seen)
+    }
+
+    @Test fun aCallerThatDoesNotRunTheSwapIsNotToldItWorked() {
+        val inbox = temp.newFolder("inbox")
+        val protected = File(temp.newFolder("protected"), "panthera-data")
+        val stale = File(protected, "lion/old-engine").apply { parentFile.mkdirs(); writeText("old") }
+        fakeGeneration(inbox, "lion")
+        try {
+            ProtectedStorage.move(inbox, "lion", protected, { _, _ -> }, { false }) { }
+            org.junit.Assert.fail("a move that swapped nothing reported success")
+        } catch (e: java.io.IOException) { /* expected */ }
+        assertTrue(stale.exists())
+        assertTrue(File(inbox, "lion").isDirectory)
+        assertFalse(File(protected, "lion" + ProtectedStorage.MOVING).exists())
+    }
+
     @Test fun whatWasThereBeforeIsReplaced() {
         val inbox = temp.newFolder("inbox")
         val protected = File(temp.newFolder("protected"), "panthera-data")

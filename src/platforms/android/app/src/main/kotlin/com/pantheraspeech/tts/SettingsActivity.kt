@@ -195,7 +195,7 @@ class SettingsActivity : Activity() {
     /** Open the system's file picker on a zip. A watch answers the intent
      * with a stub that does nothing but say so; better to say so here. */
     private fun pickZip() {
-        if (importJob != null) { toast("An import is already running."); return }
+        if (importJob != null || importCheck != null) { toast("An import is already running."); return }
         if (removing) { toast("Engine data is being removed; wait for it to finish."); return }
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
@@ -305,6 +305,12 @@ class SettingsActivity : Activity() {
      * follows it.  The screen in front asks again. */
     private fun checkDone(check: ImportCheck) {
         if (isFinishing || isDestroyed || importCheck !== check) return
+        // Only the screen holding the check.  The outcome is posted to the
+        // main thread, and by the time it runs this screen may have paused,
+        // or another may have taken the check: it would then put up a
+        // second question nobody tracks, whose Cancel ends the check under
+        // the real one.
+        if (check.listener !== checkListener) return
         val plan = check.plan ?: return
         if (confirmDialog?.isShowing == true) return
         checkingDialog?.dismiss(); checkingDialog = null

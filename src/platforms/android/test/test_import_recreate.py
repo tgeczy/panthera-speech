@@ -128,7 +128,8 @@ def confirm_survives(tmp, night):
         before = pid()
         time.sleep(2.0)
         first = adb("logcat", "-d", "-v", "brief")
-        print("     before the rebuild the screen has %d window(s)" % windows())
+        up = windows()
+        print("     before the rebuild the screen has %d window(s)" % up)
         asked_first = sum(1 for ln in first.splitlines() if "PantheraImport" in ln and "asking about" in ln)
         if asked_first != 1:
             print("FAIL the question was asked %d time(s) before the rebuild; stopping the app" % asked_first)
@@ -142,9 +143,13 @@ def confirm_survives(tmp, night):
         log = adb("logcat", "-d", "-v", "brief")
         crashed = "not attached to window manager" in log or "FATAL EXCEPTION" in log
         asked = sum(1 for ln in log.splitlines() if "PantheraImport" in ln and "asking about" in ln)
-        print("     after the rebuild the screen has %d window(s)" % windows())
+        still = windows()
+        print("     after the rebuild the screen has %d window(s)" % still)
         told = sum(1 for ln in log.splitlines() if "PantheraImport" in ln and "plan for" in ln)
-        ok = bool(before) and after == before and not crashed and asked == 2 and told == 1
+        # Two windows is the screen and a dialog on it: the question is
+        # there to be answered, before the rebuild and after it.
+        ok = (bool(before) and after == before and not crashed and asked == 2 and told == 1
+              and up == 2 and still == 2)
         print("%-4s the question: process %s -> %s, %s, asked %d time(s), the outcome found %d time(s)" % (
             "ok" if ok else "FAIL", before or "-", after or "(gone)",
             "a crash in the log" if crashed else "no crash in the log", asked, told))

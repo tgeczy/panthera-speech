@@ -43,10 +43,19 @@ object ProtectedStorage {
      *
      * `progress(bytesDone, bytesTotal)` is called as the copy goes by and
      * `cancelled()` is polled between files. A failed or cancelled move
-     * leaves both folders as they were. -> the bytes moved. */
+     * leaves both folders as they were. -> the bytes moved.
+     *
+     * `swap` is handed the last step as a function to run, once the copy is
+     * proven: the folder in protected storage replaced, and the original
+     * removed.  Either may be the one a worker process has mapped -- a
+     * generation speaks from the inbox until it has been moved -- and this
+     * replaced it under the worker without a word, as the zip import did
+     * (panthera-speech#41).  The engine runs the swap with that generation's
+     * worker stopped and none able to start (PantheraWorkers.whileStopped). */
     fun move(from: File, gen: String, into: File,
              progress: (Long, Long) -> Unit = { _, _ -> },
-             cancelled: () -> Boolean = { false }): Long {
+             cancelled: () -> Boolean = { false },
+             swap: (() -> Unit) -> Unit = { it() }): Long {
         val source = File(from, gen)
         val staging = File(into, gen + MOVING)
         val live = File(into, gen)
@@ -75,14 +84,21 @@ object ProtectedStorage {
                 }
             }
             verify(source, staging)
-            if (live.exists()) live.deleteRecursively()
-            if (!staging.renameTo(live)) throw IOException("could not move $gen into place")
+            // A caller that is handed the swap and does not run it would
+            // otherwise be told the move had worked.
+            var swapped = false
+            swap {
+                if (live.exists()) live.deleteRecursively()
+                if (!staging.renameTo(live)) throw IOException("could not move $gen into place")
+                // The copy is checked and in place. Only now does the original go.
+                source.deleteRecursively()
+                swapped = true
+            }
+            if (!swapped) throw IOException("the move of $gen was not put in place")
         } catch (e: Throwable) {
             staging.deleteRecursively()
             throw e
         }
-        // The copy is checked and in place. Only now does the original go.
-        source.deleteRecursively()
         return total
     }
 

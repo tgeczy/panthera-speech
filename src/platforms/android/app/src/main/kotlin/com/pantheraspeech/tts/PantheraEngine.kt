@@ -430,7 +430,11 @@ object PantheraEngine {
                         continue
                     }
                     try {
-                        ProtectedStorage.move(root, gen, into, { d, t -> progress?.invoke(gen, d, t) })
+                        ProtectedStorage.move(root, gen, into, { d, t -> progress?.invoke(gen, d, t) }) { swap ->
+                            // With this generation's worker stopped, and none
+                            // able to start until its folder is in place.
+                            PantheraWorkers.whileStopped(gen, swap)
+                        }
                         moved.add(gen)
                         Log.i("PantheraEngine", "moved $gen (${ZipImport.sizeText(bytes)}) from $root " +
                             "into protected storage")
@@ -668,9 +672,12 @@ object PantheraEngine {
 
     private fun open(ctx: Context, gen: String, phrasing: String = settings(ctx, gen).phrasing,
                      inflection: Int = settings(ctx, gen).inflection): IPantheraWorker {
-        val root = genRoot(ctx, gen) ?: error("Engine data missing for $gen")
         val requested = if (supportsPhrasing(gen)) phrasing else "leopard"
         var next = PantheraWorkers.get(ctx, gen)
+        // After the worker, not before: get() waits while this generation's
+        // folder is being replaced or moved, and a root chosen before the wait
+        // may be the inbox copy that has just been moved away.
+        val root = genRoot(ctx, gen) ?: error("Engine data missing for $gen")
         var hz = next.open(mtIn(root, gen).absolutePath, sdIn(root, gen).absolutePath, requested, inflection)
         if (hz == PantheraWorkerService.RECONFIGURE) {
             worker = null

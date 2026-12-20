@@ -10,6 +10,52 @@ import java.util.concurrent.TimeUnit
 /** Deterministic ownership boundaries plus real Binder retire/rebind cycles.
  * No preferences or engine data are needed for these lifecycle checks. */
 internal object PantheraWorkerCheck {
+    /** No worker starts for a generation while its folder is being replaced
+     * (panthera-speech#41): the real PantheraWorkers.get against the real
+     * whileStopped, for every installed generation.  A worker that is running
+     * is stopped; one asked for meanwhile is not started until the block
+     * returns, and then is a new process; the other generations are served
+     * all the while.  Run with `-e latency gate`. */
+    fun runGate(test: Instrumentation) {
+        val result = Bundle()
+        try {
+            val ctx = test.targetContext
+            val gens = PantheraEngine.availableGens(ctx)
+            check(gens.isNotEmpty()) { "no engine data on the device" }
+            for (gen in gens) {
+                val before = PantheraWorkers.get(ctx, gen)
+                check(before.asBinder().isBinderAlive)
+                val inside = CountDownLatch(1)
+                val leave = CountDownLatch(1)
+                val holder = Thread { PantheraWorkers.whileStopped(gen) { inside.countDown(); leave.await(20, TimeUnit.SECONDS) } }
+                holder.start()
+                check(inside.await(15, TimeUnit.SECONDS)) { "$gen: the swap never began" }
+                check(!before.asBinder().isBinderAlive) { "$gen: its worker was still alive inside the swap" }
+                var got: IPantheraWorker? = null
+                var failed: Throwable? = null
+                val done = CountDownLatch(1)
+                Thread {
+                    try { got = PantheraWorkers.get(ctx, gen) } catch (e: Throwable) { failed = e }
+                    done.countDown()
+                }.start()
+                check(!done.await(1500, TimeUnit.MILLISECONDS)) { "$gen: a worker started while its folder was being replaced" }
+                // The others are not held up by this one's gate.
+                for (other in gens) if (other != gen)
+                    check(PantheraWorkers.get(ctx, other).asBinder().isBinderAlive) { "$other was held up by $gen" }
+                leave.countDown()
+                check(done.await(45, TimeUnit.SECONDS)) { "$gen: no worker came after the swap" }
+                failed?.let { throw it }
+                check(got!!.asBinder().isBinderAlive && got!!.asBinder() !== before.asBinder()) { "$gen: not a new worker" }
+                holder.join(5000)
+            }
+            result.putString("stream", "PASS no worker starts during a swap, for ${gens.joinToString(", ")}")
+            test.finish(Activity.RESULT_OK, result)
+        } catch (e: Throwable) {
+            result.putString("stream", "FAIL gate: ${Log.getStackTraceString(e)}")
+            test.finish(Activity.RESULT_CANCELED, result)
+        }
+    }
+
     /** Cancellation-to-next-PCM, with exact replacement audio and worker
      * identity. Uses real Binder/native work, without the playback queue. */
     fun runHandoffProbe(test: Instrumentation) {

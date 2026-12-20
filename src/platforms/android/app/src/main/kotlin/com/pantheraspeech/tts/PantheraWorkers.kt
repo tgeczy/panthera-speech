@@ -103,6 +103,14 @@ internal object PantheraWorkers {
             // a worker started now would map the old engine, or half of one.
             check(gate(generation).await(30_000)) { "Engine data is being replaced: $generation" }
             val connection = synchronized(lock) {
+                // **Again, under the lock**, so that deciding and binding are
+                // one step.  Waiting at the gate and then binding left a gap:
+                // a swap could begin in it, find no worker registered to
+                // retire, and go ahead while this thread bound one.  Now
+                // either this worker is registered before the swap looks --
+                // and is retired by it -- or the gate is seen shut here and
+                // nothing is bound.
+                if (gate(generation).shut) return@synchronized null
                 connections[generation] ?: Connection(ctx).also { connection ->
                     val service = when (generation) {
                         "tiger" -> TigerWorkerService::class.java
@@ -115,7 +123,7 @@ internal object PantheraWorkers {
                     check(connection.bound) { "Engine binding failed" }
                     connections[generation] = connection
                 }
-            }
+            } ?: continue
             if (!connection.ready.await(30, TimeUnit.SECONDS)) {
                 synchronized(lock) { connection.retire() }
                 error("Engine connection timed out")

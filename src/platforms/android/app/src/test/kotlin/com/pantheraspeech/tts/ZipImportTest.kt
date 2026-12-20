@@ -184,9 +184,35 @@ class ZipImportTest {
         assertEquals(listOf("lion"), root.list()!!.toList())
     }
 
-    /** A check that outlives its screen can be told to stop reading: a
-     * source that cannot be seeked is read to its end, and one that stalls
-     * would otherwise be read for ever. */
+    /** A zip of two generations whose second turns out incomplete replaces
+     * neither: every one is known to be whole before the first is touched.
+     * (It used to find out about the second after replacing the first.) */
+    @Test fun nothingIsReplacedUnlessEveryGenerationInThePlanIsWhole() {
+        fun leopard(prefix: String) = engine(prefix).mapValues { (name, bytes) ->
+            if (name.endsWith(ZipImport.MACINTALK)) "test SpeechSynthesis-3.6.59 engine".toByteArray() else bytes }
+        val whole = archive(leopard("leopard/") + engine("lion/"))
+        val plan = ZipImport.inspect(ZipImport.source(whole))
+        assertNull(plan.refusal, plan.refusal)
+        assertEquals(listOf("leopard", "lion"), plan.gens)
+        // The same plan, read from a zip that has lost Lion's engine since.
+        val cut = archive(leopard("leopard/") + engine("lion/").filterKeys { !it.endsWith(ZipImport.MACINTALK) })
+        val root = temp.newFolder()
+        val old = File(root, "leopard/old-engine").apply { parentFile!!.mkdirs(); writeText("old") }
+        val swaps = ArrayList<String>()
+        try {
+            ZipImport.extract(ZipImport.Source(cut.name, cut.length(), { cut.inputStream() }), plan, root,
+                { _, _ -> }, { false }) { gen, swap -> swaps.add(gen); swap() }
+            fail("an import with half a generation reported success")
+        } catch (e: java.io.IOException) {
+            assertTrue(e.message, e.message!!.contains("lion"))
+        }
+        assertEquals(emptyList<String>(), swaps)
+        assertTrue("Leopard was replaced before Lion was found incomplete", old.exists())
+        assertEquals(listOf("leopard"), root.list()!!.toList())
+    }
+
+    /** A check that outlives its screen can be told to stop reading: it
+     * stops at the next read, from a stream and from a file alike. */
     @Test fun aCheckThatIsCancelledStopsReading() {
         val file = archive(engine("lion/"))
         var polls = 0
@@ -196,11 +222,14 @@ class ZipImportTest {
             fail("expected the cancel")
         } catch (e: ZipImport.Cancelled) { /* expected */ }
         assertNull(ZipImport.inspect(streamed) { false }.refusal)
+        // From a file: not at the first poll, after the directory is read,
+        // but at an entry's own -- the one inside the loop over entries.
         polls = 0
         try {
-            ZipImport.inspect(ZipImport.source(file)) { ++polls > 0 }
+            ZipImport.inspect(ZipImport.source(file)) { ++polls > 1 }
             fail("expected the cancel from a file too")
         } catch (e: ZipImport.Cancelled) { /* expected */ }
+        assertEquals(2, polls)
     }
 
     @Test fun aSingleEngineAtTheRootStillImports() {

@@ -151,10 +151,10 @@ object ZipImport {
         val bytes: Long get() = found.sumOf { it.bytes }
     }
 
-    /** `cancelled()` is polled as the check reads -- entry by entry from a
-     * file, block by block from a source that cannot be seeked -- and stops
-     * it with [Cancelled]: a check outlives the screen that started it, and a
-     * source that stalls would otherwise be read for ever. */
+    /** `cancelled()` is polled between reads, and stops the check with
+     * [Cancelled] at the next one: a check outlives the screen that started
+     * it, and should not go on reading a zip nobody is waiting for.  A read
+     * that never returns is not interrupted; the thread waits it out. */
     fun inspect(source: Source, cancelled: () -> Boolean = { false }): Plan {
         val channel = source.channel()
         return if (channel != null) channel.use { inspectSeekable(it, cancelled) }

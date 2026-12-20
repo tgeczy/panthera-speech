@@ -47,8 +47,38 @@ class WorkerGateTest {
 
     @Test fun twoHoldersBothHaveToLetGo() {
         val gate = WorkerGate()
-        val result = gate.held { gate.held { gate.await(50) } }
-        assertFalse(result)
+        val firstIn = CountDownLatch(1)
+        val firstOut = CountDownLatch(1)
+        val secondWaiting = CountDownLatch(1)
+        val secondIn = CountDownLatch(1)
+        val secondOut = CountDownLatch(1)
+        val first = Thread { gate.held { firstIn.countDown(); firstOut.await(5, TimeUnit.SECONDS) } }
+        first.start()
+        assertTrue(firstIn.await(5, TimeUnit.SECONDS))
+        val second = Thread {
+            secondWaiting.countDown()
+            gate.held { secondIn.countDown(); secondOut.await(5, TimeUnit.SECONDS) }
+        }
+        second.start()
+        assertTrue(secondWaiting.await(5, TimeUnit.SECONDS))
+        // One at a time: the second swap does not begin under the first.
+        assertFalse("two swaps of one folder ran together", secondIn.await(300, TimeUnit.MILLISECONDS))
+        assertTrue(gate.shut)
+        firstOut.countDown()
+        assertTrue(secondIn.await(5, TimeUnit.SECONDS))
+        first.join(5000)
+        // The first has gone and the second has not: still shut.
+        assertTrue("the gate opened with a holder still inside", gate.shut)
+        assertFalse(gate.await(50))
+        secondOut.countDown()
+        second.join(5000)
+        assertFalse(gate.shut)
+        assertTrue(gate.await(10))
+    }
+
+    @Test fun aHolderMayHoldAgain() {
+        val gate = WorkerGate()
+        assertFalse(gate.held { gate.held { gate.await(50) } })
         assertTrue(gate.await(10))
     }
 

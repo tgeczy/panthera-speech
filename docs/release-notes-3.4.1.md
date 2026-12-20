@@ -15,9 +15,11 @@ here unchanged so that everything is in one place.
   announces the import's progress with this very engine -- sends its next
   utterance the moment the old worker stops, and the worker started for it
   could open the old folder in the instant before the new one was in place.
-  Now nothing can start for that engine until its new folder is there. The
-  other engines go on speaking meanwhile. Removing an engine's data works the
-  same way.
+  Now no worker is started for that engine until its new folder is there:
+  speech in that engine waits for the swap, a moment, and then uses the new
+  one. Removing an engine's data works the same way, and so does the move
+  into protected storage of data copied to the phone as a folder, which had
+  the same fault and no guard at all.
 
 - **Turning the screen while "Import engine data?" was showing lost the
   import** (#38). 3.4.0 kept the zip check alive when the screen was rebuilt
@@ -36,14 +38,24 @@ here unchanged so that everything is in one place.
 
 ## How it was checked
 
-On a phone: the settings screen was rebuilt while the question was up, on
-3.4.0's code and on this. On 3.4.0's the question's window was gone afterwards
-and the plan with it; on this one the question is asked again. The check
-being rebuilt mid-read, the zip suite, and the engine suite on all four
-generations pass as they did.
+A second reviewer read this release before it went out, and found that its
+first version still left a gap of a few millionths of a second. That is
+closed, and the reviewer's other findings are in.
 
-Not checked on a phone: a real import over an engine that is speaking, which
-would replace the phone's own engine data. That half rests on its unit tests.
+On a phone:
+
+- The settings screen was rebuilt while the question was up, on 3.4.0's code
+  and on this. On 3.4.0's the question's window was gone afterwards and the
+  plan with it; on this one it is still there and is asked again.
+- For each of the four engines: its worker is stopped when a swap begins, a
+  worker asked for during the swap is not started until it ends, and the
+  other three engines are served meanwhile.
+- The check being rebuilt mid-read, the zip suite, and the engine suite on
+  all four generations pass as they did.
+
+Not done on a phone: a real import over an engine that is speaking, which
+would replace the phone's own engine data. The pieces are each tested, on
+the phone and off it; the whole has not been run end to end.
 
 ## Updating
 
