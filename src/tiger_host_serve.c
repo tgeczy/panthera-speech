@@ -493,6 +493,27 @@ static int serve(image *mt, void *chan, const char *voicesdir)
         text = (char *)malloc(textlen + 1);
         if (!text || !read_all(g_in, text, textlen)) { free(text); return 1; }
         text[textlen] = 0;
+        /* Consume any cancel left over from before this request.
+         *
+         * The driver clears the event before it writes a request, but it
+         * cannot close the gap: arrowing quickly through a timeline sends
+         * cancels faster than requests, and one landing between that clear
+         * and this loop aborted an utterance nobody had cancelled.  The user
+         * hears nothing at all for it -- which is how a fix for the lag came
+         * to *be* the lag.
+         *
+         * **Here, with the request just read, and no later**
+         * (panthera-speech#29).  This stood below the voice switch, the
+         * number rewrite and the rate and pitch calls, and a new voice is the
+         * slow part of a request: on a host that has just started -- which is
+         * what follows a retirement during fast navigation -- loading it takes
+         * far longer than the request took to arrive.  A key pressed in that
+         * time had its cancel thrown away here as stale, and the whole
+         * utterance was rendered for nobody while the next one waited.
+         *
+         * A cancel that arrives from here on is genuinely for this utterance:
+         * its sender had already written the request. */
+        (void)cancel_requested();
         if(flags & 6u){
             char *expanded = num_expand(text, (flags & 4u) ? NUM_STYLE_WORDS : NUM_STYLE_FIX);
             free(text);
@@ -579,18 +600,6 @@ static int serve(image *mt, void *chan, const char *voicesdir)
          * from here on, and the pacer will complete those slices without
          * collecting them. */
         g_utt++; g_stale_slices = 0;
-        /* Consume any cancel left over from before this request.
-         *
-         * The driver clears the event before it writes a request, but it
-         * cannot close the gap: arrowing quickly through a timeline sends
-         * cancels faster than requests, and one landing between that clear
-         * and this loop aborted an utterance nobody had cancelled.  The user
-         * hears nothing at all for it -- which is how a fix for the lag came
-         * to *be* the lag.
-         *
-         * A cancel that arrives from here on is genuinely for this utterance,
-         * because this is where it starts. */
-        (void)cancel_requested();
         g_sc.sessions = 0; g_sc.resets = 0; g_sc.lost = 0; g_pkts_fed = 0;
         g_sql_rows = 0;
         g_back_slices = 0; g_back_max = 0;
