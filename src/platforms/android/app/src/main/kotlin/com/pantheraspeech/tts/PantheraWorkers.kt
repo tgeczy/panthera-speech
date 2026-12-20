@@ -19,6 +19,8 @@ internal object PantheraWorkers {
         var api: IPantheraWorker? = null
         var bound = false
         var retired = false
+        /** Stopped on purpose, by restart(): not a binding that failed. */
+        var stopped = false
 
         override fun onServiceConnected(name: ComponentName, binder: IBinder) = synchronized(lock) {
             if (retired) return@synchronized
@@ -73,7 +75,7 @@ internal object PantheraWorkers {
     }
 
     fun restart(generation: String) {
-        val connection = synchronized(lock) { connections[generation]?.also { it.retire() } } ?: return
+        val connection = synchronized(lock) { connections[generation]?.also { it.stopped = true; it.retire() } } ?: return
         check(connection.closed.await(10, TimeUnit.SECONDS)) { "Engine worker did not stop" }
         synchronized(lock) { if (connections[generation] === connection) connections.remove(generation) }
     }
@@ -137,7 +139,10 @@ internal object PantheraWorkers {
             check(connection.closed.await(10, TimeUnit.SECONDS)) { "Engine worker did not stop" }
             synchronized(lock) { if (connections[generation] === connection) connections.remove(generation) }
             // A failed initial binding is an error, not an unbounded respawn loop.
-            check(connection.api != null) { "Engine connection failed" }
+            // One stopped on purpose while it was still binding -- a swap began --
+            // is neither: back to the gate, and a new worker after the swap.  It
+            // used to be taken for a failure, and cost the utterance.
+            check(connection.api != null || connection.stopped) { "Engine connection failed" }
         }
     }
 }
