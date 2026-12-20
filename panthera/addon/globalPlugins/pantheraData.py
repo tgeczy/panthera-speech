@@ -805,6 +805,9 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
             log.info("Panthera: asking about %d older add-on(s)"
                      % len(self._conflicts))
             wx.CallAfter(self._askConflict, list(self._conflicts))
+        #: How many generations can speak, and the ones that cannot and have
+        #: not been declined -- see `_askAbout` for what becomes of them.
+        speaking, wanting = 0, []
         for gen in GENERATIONS:
             # Migrate first, and whether or not an older add-on covers this
             # generation. **The data and the add-on move independently** --
@@ -831,15 +834,66 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                 log.info("Panthera: %s is being reported by the older %s "
                          "add-on, not by this one"
                          % (gen["key"], gen["oldAddon"]))
+                speaking += 1
                 continue
             try:
-                self._checkOne(gen)
+                ready, entry = self._checkOne(gen)
+                speaking += bool(ready)
+                if entry:
+                    wanting.append(entry)
             except Exception:
                 log.error("Panthera: %s engine check failed" % gen["key"],
                           exc_info=True)
+        try:
+            self._askAbout(wanting, speaking)
+        except Exception:
+            log.error("Panthera: could not arrange the engine dialog",
+                      exc_info=True)
+
+    def _askAbout(self, wanting, speaking):
+        """Join the shared dialog -- but only for somebody who has no engine.
+
+        **Asked only when nothing here can speak.**  The dialog is for the
+        person who installed the add-on and has no speech data yet: without
+        it they have a synthesizer they cannot find and nothing to say why.
+        Somebody with one generation working chose that generation; most
+        people do not own four install discs, and a question about the other
+        three at every start-up is a nag, with the Tools menu already there
+        for anyone who wants to add one.  (Tomi's decision, 2026-12-20, made
+        when the dialog was about to appear for the first time -- see below.)
+
+        **`wx.CallLater` through `wx.CallAfter`** (panthera-speech#33).  This
+        runs on a `threading.Timer` thread, and wx refuses to start a timer
+        anywhere but the main thread: the bare call raised, the `except`
+        around the engine check logged "check failed", and the dialog had
+        never once been shown by any release.  `CallAfter` is the one wx call
+        that is safe from another thread, and it runs `CallLater` where a
+        timer may be started.  NVDA's own `core.callLater` does the same.
+        """
+        if not wanting:
+            return
+        if speaking:
+            log.info("Panthera: %d generation(s) have no speech data; not "
+                     "asking, because %d can speak. The Tools menu lists them."
+                     % (len(wanting), speaking))
+            return
+        first = False
+        for entry in wanting:
+            if _register_missing({
+                    "label": entry["label"],
+                    "folder": entry["folder"],
+                    "source": entry["source"],
+            }):
+                first = True
+        if not first:
+            log.info("Panthera: joined another add-on's engine dialog")
+            return
+        log.info("Panthera: will show the combined engine-missing dialog")
+        wx.CallAfter(wx.CallLater, _RENDEZVOUS_MS, self._askCombined)
 
     def _checkOne(self, gen):
-        """One generation: log the verdict, and join the dialog if it is bare."""
+        """One generation: log the verdict and leave its README.
+        -> (whether it can speak, the entry to ask about or None)."""
         tree = gen["tree"]
         ok, lines = tree.explain()
         #: **One line at INFO when it works; the whole report only when it
@@ -888,21 +942,13 @@ class GlobalPlugin(globalPluginHandler.GlobalPlugin):
                     log.debugWarning("Panthera: could not write %s" % readme,
                                      exc_info=True)
         if ok:
-            return
+            return True, None
         if os.path.exists(os.path.join(folder, _MARKER)):
             log.info("Panthera: not asking about %s, %s exists in %s"
                      % (gen["key"], _MARKER, folder))
-            return
-        first = _register_missing({
-            "label": gen["label"],
-            "folder": folder,
-            "source": gen["source"],
-        })
-        if not first:
-            log.info("Panthera: %s joined another dialog" % gen["key"])
-            return
-        log.info("Panthera: will show the combined engine-missing dialog")
-        wx.CallLater(_RENDEZVOUS_MS, self._askCombined)
+            return False, None
+        return False, {"label": gen["label"], "folder": folder,
+                       "source": gen["source"]}
 
     def _askCombined(self):
         """One dialog for every add-on that registered, however many that is.

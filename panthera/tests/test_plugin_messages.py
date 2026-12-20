@@ -338,3 +338,85 @@ def test_a_missing_generation_still_reports_in_full_at_info(plugin,
     plugin.GlobalPlugin._checkOne(_JustEnoughSelf(), _gen(folder, False))
     infos = [m for level, m in rec.calls if level == "info"]
     assert any("NOT ready" in m and "\n" in m for m in infos)
+
+
+# ---------------------------------------------------------------------------
+# The start-up check, run as NVDA runs it: on a timer thread (#33).
+# ---------------------------------------------------------------------------
+
+class _CheckedTree(_FakeTree):
+    def migrate(self):
+        return None
+
+
+def _startup(plugin, monkeypatch, tmp_path, ready):
+    """Run `_check` on a thread, with a wx that refuses what the real one
+    refuses.  -> (the timers started, the log lines)."""
+    import threading
+    import globalVars
+    main = threading.current_thread()
+    after, later, said = [], [], []
+
+    def CallAfter(fn, *a, **k):
+        after.append((fn, a, k))
+
+    def CallLater(ms, fn, *a, **k):
+        # wxWidgets asserts this, and NVDA leaves the assertion raising.
+        assert threading.current_thread() is main, \
+            "wx.CallLater was called off the main thread"
+        later.append((ms, fn))
+    monkeypatch.setattr(plugin.wx, "CallAfter", CallAfter)
+    monkeypatch.setattr(plugin.wx, "CallLater", CallLater)
+    for level in ("info", "error", "debug"):
+        monkeypatch.setattr(plugin.log, level,
+                            lambda m, *a, _l=level, **k: said.append((_l, m)))
+    monkeypatch.setattr(plugin, "GENERATIONS", [
+        {"key": key, "tree": _CheckedTree(str(tmp_path / key), key in ready),
+         "label": key + " speech", "source": "your own disc",
+         "readme": "needs an engine\n", "oldAddon": "old-" + key}
+        for key in ("tiger", "leopard", "lion")])
+    monkeypatch.setitem(globalVars.__dict__, plugin._REGISTRY, [])
+    self = plugin.GlobalPlugin.__new__(plugin.GlobalPlugin)
+    self._conflicts = []
+    thread = threading.Thread(target=self._check)
+    thread.start()
+    thread.join(10)
+    for fn, a, k in after:              # the main loop gets round to them
+        fn(*a, **k)
+    return self, later, said
+
+
+def test_with_no_engine_at_all_the_dialog_is_scheduled_from_the_timer_thread(
+        plugin, monkeypatch, tmp_path):
+    """panthera-speech#33.  `_check` runs on a `threading.Timer` and called
+    `wx.CallLater` from it; wx refuses to start a timer off the main thread,
+    the exception was logged as "check failed", and the one dialog that tells
+    a new user where the engine goes had never been shown by any release."""
+    self, later, said = _startup(plugin, monkeypatch, tmp_path, ready=())
+    assert not [m for level, m in said if level == "error"], said
+    assert later == [(plugin._RENDEZVOUS_MS, self._askCombined)]
+    assert {m["label"] for m in plugin._missing_engines()} == {
+        "tiger speech", "leopard speech", "lion speech"}
+
+
+def test_with_one_engine_that_speaks_nobody_is_asked_about_the_rest(
+        plugin, monkeypatch, tmp_path):
+    """Tomi's rule for the dialog, made the day it could first appear: it is
+    for somebody with no engine at all.  One generation working is a choice,
+    most people do not own four install discs, and the Tools menu is there."""
+    _self, later, said = _startup(plugin, monkeypatch, tmp_path,
+                                  ready=("leopard",))
+    assert later == []
+    assert plugin._missing_engines() == []
+    assert not [m for level, m in said if level == "error"], said
+    # The folders and READMEs are still made, for whoever wants to add one.
+    assert os.path.isfile(str(tmp_path / "tiger" / "README.txt"))
+
+
+def test_an_engine_declined_before_is_still_not_asked_about(
+        plugin, monkeypatch, tmp_path):
+    for key in ("tiger", "leopard", "lion"):
+        os.makedirs(str(tmp_path / key))
+        open(str(tmp_path / key / plugin._MARKER), "w").close()
+    _self, later, _said = _startup(plugin, monkeypatch, tmp_path, ready=())
+    assert later == [] and plugin._missing_engines() == []
