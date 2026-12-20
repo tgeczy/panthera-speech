@@ -268,6 +268,14 @@ def _install_fake_nvda():
     class VoiceInfo(object):
         def __init__(self, id, name, language=None):
             self.id, self.name, self.language = id, name, language
+    class _Getter(object):
+        """NVDA's `baseObject.Getter`: read through the function, and no
+        `__set__`, so assigning replaces it on that one instance."""
+        def __init__(self, fget):
+            self.fget = fget
+        def __get__(self, instance, owner):
+            return self if instance is None else self.fget(instance)
+
     class _AutoPropertyType(type):
         """NVDA's `baseObject.AutoPropertyType`, modelled where it bites.
 
@@ -297,13 +305,18 @@ def _install_fake_nvda():
                         getter = getattr(base, "_get_" + attr, None)
                         if getter:
                             break
+                #: **The setter is NOT looked for in the bases**, because
+                #: NVDA's does not look either: a body with `_get_x` alone
+                #: gets a read-only `Getter`, a write lands in the instance's
+                #: own dictionary and the inherited `_set_x` never runs.  The
+                #: fake used to find it, so overriding one half of a pair that
+                #: lives in a base class -- where eight of them now do --
+                #: passed here and would have done nothing in NVDA.
                 setter = namespace.get("_set_" + attr)
-                if setter is None:
-                    for base in bases:
-                        setter = getattr(base, "_set_" + attr, None)
-                        if setter:
-                            break
-                setattr(cls, attr, property(getter, setter))
+                if getter is not None and setter is None:
+                    setattr(cls, attr, _Getter(getter))
+                else:
+                    setattr(cls, attr, property(getter, setter))
 
     def _builtinSetting(settingId):
         """NVDA's own `SynthDriver.VoiceSetting()` and friends, which take no
@@ -327,6 +340,12 @@ def _install_fake_nvda():
         VolumeSetting = _builtinSetting("volume")
         InflectionSetting = _builtinSetting("inflection")
         def __init__(self): pass
+        #: NVDA's own, word for word: a driver with no inflection reads 0
+        #: and ignores a write.  They matter because they make
+        #: `hasattr(anyDriver, "inflection")` true, which the bridge proxy
+        #: once took to mean NVDA carried the setting across.
+        def _get_inflection(self): return 0
+        def _set_inflection(self, value): pass
         #: NVDA registers every driver for the configuration save.
         def _unregisterConfigSaveAction(self): pass
     class _Notifier(object):

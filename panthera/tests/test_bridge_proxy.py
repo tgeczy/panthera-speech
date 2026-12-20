@@ -128,6 +128,38 @@ def test_every_declared_setting_is_reachable_through_the_bridge(proxy):
         "settings would silently do nothing" % ", ".join(missing))
 
 
+def test_every_setting_goes_to_the_far_side(proxy):
+    """Reachable is not enough: it has to be the 32-bit driver that answers.
+
+    NVDA's base `SynthDriver` has an inflection of its own -- it reads 0 and
+    ignores a write -- so the proxy class "had" the setting, the generator
+    left it alone as one of NVDA's, and NVDA's proxy forwards six settings of
+    which inflection is not one.  On a secure screen every generation spoke
+    with the engine's default inflection whatever the user had saved.
+    """
+    real, cls = proxy
+
+    class Far(object):
+        def __init__(self):
+            self.asked, self.told = [], []
+        def getParam(self, settingId):
+            self.asked.append(settingId)
+            return "from the far side"
+        def setParam(self, settingId, value):
+            self.told.append((settingId, value))
+
+    near = cls.__new__(cls)
+    near._remoteService = far = Far()
+    lost = []
+    for setting in real.supportedSettings:
+        if getattr(near, setting.id) != "from the far side":
+            lost.append("reading " + setting.id)
+        setattr(near, setting.id, 17)
+        if far.told[-1:] != [(setting.id, 17)]:
+            lost.append("writing " + setting.id)
+    assert not lost, "these never leave the 64-bit side: %s" % ", ".join(lost)
+
+
 def test_string_settings_bring_their_option_list(proxy):
     """A choice setting with no list to choose from breaks the voice dialog.
 

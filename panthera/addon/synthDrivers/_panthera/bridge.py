@@ -123,6 +123,32 @@ def _listName(settingId):
     return "available%ss" % settingId.capitalize()
 
 
+def _forwarded(base, settingId):
+    """-> True when NVDA's proxy itself carries this setting to the far side.
+
+    **Not `hasattr`.**  NVDA's base `SynthDriver` has an inflection of its
+    own, for drivers without one: it reads 0 and ignores a write.  Every
+    driver class therefore "has" inflection, the proxy included, and asking
+    `hasattr` left the setting to NVDA -- whose proxy forwards voice, variant,
+    rate, rateBoost, pitch and volume, and not that.  On a secure screen every
+    generation spoke with the engine's default inflection whatever was saved.
+
+    So the question is where the accessor comes from: the proxy's own classes
+    forward, and anything found only at `SynthDriver` or above is a default
+    that stays on this side.
+    """
+    try:
+        from synthDriverHandler import SynthDriver
+    except Exception:
+        SynthDriver = None
+    for klass in base.__mro__:
+        if klass is SynthDriver:
+            return False
+        if "_get_" + settingId in klass.__dict__:
+            return True
+    return False
+
+
 def proxyFor(real, moduleName, path):
     """Build the class a 64-bit NVDA should load in place of `real`.
 
@@ -144,7 +170,7 @@ def proxyFor(real, moduleName, path):
     reachable = []
     for setting in real.supportedSettings:
         settingId = setting.id
-        if hasattr(base, settingId):
+        if _forwarded(base, settingId):
             # One of the six the bridge already handles.  Ours would shadow a
             # working property with an identical one, so leave it alone.
             reachable.append(settingId)
