@@ -170,7 +170,7 @@ def _fullVolumeByDefault(setting):
 # offering the wrong voices, with nothing failing. A package settles that for
 # good: nothing here is reached through `sys.path` any more.
 from ._panthera import bridge                                 # noqa: E402
-from ._panthera.basedriver import MacSpeechDriver             # noqa: E402
+from ._panthera.basedriver import MacSpeechDriver, WorkQueue  # noqa: E402
 #: The numbers and helpers the other generations use unchanged.  `FEED_LEAD`,
 #: `COMMAND_RE` and `_FOLD` above are Tiger's own: they share a name with
 #: theirs and not a value.
@@ -410,7 +410,7 @@ class SynthDriver(MacSpeechDriver):
         self._cancelEvent = None
         self._cancelEventName = None
         self._makeCancelEvent()
-        self._queue = queue.Queue()
+        self._queue = WorkQueue(self._cancelCount)
         self._audioQueue = queue.Queue()
         self._player = self._makePlayer()
         self._feeder = threading.Thread(target=self._feed,
@@ -739,7 +739,9 @@ class SynthDriver(MacSpeechDriver):
             item = self._queue.get()
             if item is None:
                 break
-            mark = self._cancels
+            #: The count as the item left the queue, not as it stands now:
+            #: a cancel can land between those two (panthera-speech#51).
+            mark = self._queue.taken
             wpm, voice = self._wpm(), self._voiceId
             #: What NVDA has asked us to add to the user's pitch for the text
             #: that follows -- how "capital pitch change percentage" is
@@ -1026,12 +1028,13 @@ class SynthDriver(MacSpeechDriver):
         ungated, because a flag that tracked whether the *worker* was busy once
         left interruption silently broken while sound was still playing.
         """
-        self._cancels += 1
-        # Reach the engine before draining anything: whatever it is rendering
-        # now is audio for an utterance already abandoned, and the next one
-        # cannot start until that response ends.
-        self._signalCancel()
+        # Count the cancel and empty what is queued, as one step -- see
+        # `WorkQueue` for the item that used to slip between the two.
         self._discardQueued()
+        # Whatever the engine is rendering now is audio for an utterance
+        # already abandoned, and the next one cannot start until that
+        # response ends.
+        self._signalCancel()
         self._silencePlayer()
         # Stopping tears the output stream down, so the next chunk pays to
         # start it again -- which is exactly the wait after an interruption
@@ -1040,6 +1043,12 @@ class SynthDriver(MacSpeechDriver):
         self._afterCancel = True
         # Nothing is queued at the device any more, so the feeder is not ahead.
         self._fedUntil = 0.0
+
+    def _cancelCount(self):
+        return self._cancels
+
+    def _countCancel(self):
+        self._cancels += 1
 
     def _stopEngine(self):
         with self._procLock:

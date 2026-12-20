@@ -18,6 +18,7 @@ import pytest
 from synthDrivers import leopardspeech
 from synthDrivers._panthera import speech_pipeline
 from synthDrivers._panthera import pantheradriver
+from synthDrivers._panthera.basedriver import WorkQueue
 from synthDrivers.leopardspeech import SynthDriver
 from synthDrivers._panthera.pantheradriver import _sentenceEnds
 
@@ -31,7 +32,7 @@ S3 = "Nobody expects a quick resolution."
 def d():
     """A driver with only the parts `_join` touches -- no host, no threads."""
     obj = SynthDriver.__new__(SynthDriver)
-    obj._queue = queue.Queue()
+    obj._queue = WorkQueue(obj._cancelCount)
     obj._audioQueue = queue.Queue()
     obj._joinSentences = True
     obj._lastSpeechEpoch = 0

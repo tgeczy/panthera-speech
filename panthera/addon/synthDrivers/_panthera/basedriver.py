@@ -49,6 +49,61 @@ from .constants import (OUT_RATE, PITCH_SEMITONES, RATE_MAX, RATE_MAX_BOOST,
                         RATE_MIN)
 
 
+class WorkQueue(queue.Queue):
+    """The utterances waiting for the worker, and which cancel each came after.
+
+    A cancelled utterance is told from the next one by the cancel count: the
+    worker notes the count for the item it holds, and a count that has moved
+    means the item was cancelled.  It used to take the item and *then* read
+    the count, and a cancel between those two steps counted a line queued
+    BEFORE it as one from after it -- the line before was spoken after the
+    interruption, in front of what the user had asked for (panthera-speech#51).
+
+    So the two steps are one here.  `_get` runs with the queue's own lock held
+    and notes the count as the item leaves; `cancel` counts and empties under
+    the same lock.  Either the item left first, and carries the old count, or
+    the cancel came first, and the item was emptied out with the rest.
+
+    This is still rule 3: work is discarded by draining, and the count is
+    noted when an item is *taken*, never when it is queued.
+
+    `cancels` is the driver's own counter, read through a function because
+    the two driver bodies keep it under different names.
+    """
+
+    def __init__(self, cancels):
+        queue.Queue.__init__(self)
+        self._cancels = cancels
+        #: The cancel count when the worker last took an item.  Only the
+        #: worker takes, so only the worker reads it.
+        self.taken = None
+
+    def _get(self):
+        self.taken = self._cancels()
+        return queue.Queue._get(self)
+
+    def cancel(self, count):
+        """Count the cancel, by calling `count`, and empty the queue.
+
+        Never slow: the lock is held by anyone else only for the moment an
+        item goes in or comes out.
+        """
+        with self.mutex:
+            count()
+            self.queue.clear()
+
+    def giveBack(self, item):
+        """Return an item the worker took and will not speak, to the front --
+        unless a cancel has come since it was taken, which cancelled it too.
+        -> whether it went back."""
+        with self.mutex:
+            if self._cancels() != self.taken:
+                return False
+            self.queue.appendleft(item)
+            self.not_empty.notify()
+            return True
+
+
 class MacSpeechDriver(SynthDriver):
     """The shared half.  A subclass supplies `__init__`, `cancel`, the worker
     and the feeder, and `_stopEngine`."""
@@ -255,18 +310,26 @@ class MacSpeechDriver(SynthDriver):
                 items.append(("rate", item.offset))
         self._queue.put(items)
 
+    def _cancelCount(self):
+        """-> how many cancels there have been.  Each body keeps its own."""
+        raise NotImplementedError
+
+    def _countCancel(self):
+        """One more cancel.  Called with the work queue's lock held."""
+        raise NotImplementedError
+
     def _discardQueued(self):
-        """Empty both queues for `cancel()`, keeping a completion notice."""
+        """Count the cancel and empty both queues, keeping a completion
+        notice.  The count and the work queue go together; see `WorkQueue`."""
+        self._queue.cancel(self._countCancel)
         pendingDone = None
-        for q in (self._queue, self._audioQueue):
-            while True:
-                try:
-                    item = q.get_nowait()
-                except queue.Empty:
-                    break
-                if (q is self._audioQueue and isinstance(item, tuple)
-                        and item and item[0] == "done"):
-                    pendingDone = item
+        while True:
+            try:
+                item = self._audioQueue.get_nowait()
+            except queue.Empty:
+                break
+            if isinstance(item, tuple) and item and item[0] == "done":
+                pendingDone = item
         if pendingDone is not None:
             # Do not throw the completion notice away with the audio.
             #

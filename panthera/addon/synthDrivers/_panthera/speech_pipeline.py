@@ -110,7 +110,8 @@ class SpeechPipelineMixin(MarkerPipelineMixin):
         down a list faster than that, every item you hear is the previous one,
         which sounds like the synthesizer reading the same thing over and over.
 
-        The stamp is taken **after** the item is dequeued, not when it was
+        The stamp is taken **as** the item is dequeued (`WorkQueue`), not
+        when it was
         queued. That distinction matters: an earlier attempt stamped at queue
         time and compared at render time, so a cancel arriving anywhere in that
         window made an item stale, and it reached a state where every item was
@@ -122,7 +123,9 @@ class SpeechPipelineMixin(MarkerPipelineMixin):
             item = self._queue.get()
             if item is None:
                 break
-            epoch = self._epoch
+            #: The count as the item left the queue, not as it stands now:
+            #: a cancel can land between those two (panthera-speech#51).
+            epoch = self._queue.taken
             pending = []
             trailing = []
             #: Every index this utterance owes NVDA, in order, and the ones
@@ -441,13 +444,17 @@ class SpeechPipelineMixin(MarkerPipelineMixin):
                 self._queue.put(None)
                 break
             if self._stopped or self._epoch != epoch:
-                #: A cancel arrived during the wait, so `nxt` was spoken
-                #: *after* it and belongs to the run that follows: absorbing
+                #: A cancel arrived during the wait.  If `nxt` was queued
+                #: *after* it, it belongs to the run that follows: absorbing
                 #: it into this stale item is how the first utterance after
-                #: a mid-song cancel used to vanish.  Hand it back for the
-                #: fresh epoch; after a cancel the queue is empty, so the
-                #: re-queue cannot reorder anything.
-                self._queue.put(nxt)
+                #: a mid-song cancel used to vanish.  Hand it back, to the
+                #: front, for the fresh epoch.
+                #:
+                #: If it was taken *before* the cancel, the cancel was for it
+                #: as well, and putting it back spoke it after the
+                #: interruption (panthera-speech#51).  `giveBack` knows which,
+                #: by the count the queue noted as `nxt` left it.
+                self._queue.giveBack(nxt)
                 break
             if any(kind in ("break", "pitch", "rate", "volume")
                    for kind, _ in nxt):

@@ -190,7 +190,7 @@ def _fullVolumeByDefault(setting):
 # body serves both.  Each driver names its own as `TREE`, and everything here
 # reaches it through `self.TREE`.
 from . import bridge
-from .basedriver import MacSpeechDriver
+from .basedriver import MacSpeechDriver, WorkQueue
 from . import pantheraabbrev
 from . import pantheranumbers
 from . import pantherastress
@@ -638,7 +638,7 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, MacSpeechDriver):
         self._cancelEvent = None
         self._cancelEventName = None
         self._makeCancelEvent()
-        self._queue = queue.Queue()
+        self._queue = WorkQueue(self._cancelCount)
         self._audioQueue = queue.Queue()
         self._player = self._makePlayer()
         #: Whether this NVDA's player will call back when a chunk has been
@@ -680,7 +680,9 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, MacSpeechDriver):
         ungated, because a flag that tracked whether the *worker* was busy once
         left interruption silently broken while sound was still playing.
         """
-        self._epoch += 1
+        #: Count the cancel and empty what is queued, as one step -- see
+        #: `WorkQueue` for the item that used to slip between the two.
+        self._discardQueued()
         #: Advancing the epoch also invalidates the joiner's last speech.
         #: A cancelled render can finish later; its old epoch cannot make
         #: the first replacement wait for another say-all sentence.
@@ -699,7 +701,6 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, MacSpeechDriver):
         # its own thread, so this stays off NVDA's main thread as rule 5
         # requires.
         self._abandonHost()
-        self._discardQueued()
         self._silencePlayer()
         # Stopping tears the output stream down, so the next chunk pays to
         # start it again -- which is exactly the wait after an interruption
@@ -725,6 +726,12 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, MacSpeechDriver):
         # Put back the brackets NVDA's punctuation level took away,
         # when the user asked for commands -- see text.rebuild_commands.
         return self._rebuildCommands(text) if self._acceptCommands else text
+
+    def _cancelCount(self):
+        return self._epoch
+
+    def _countCancel(self):
+        self._epoch += 1
 
     def _stopEngine(self):
         with self._procLock:

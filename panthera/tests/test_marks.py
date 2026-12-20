@@ -27,6 +27,7 @@ from synthDrivers import leopardspeech, snowleopardspeech, lionspeech
 from synthDrivers.leopardspeech import SynthDriver
 from synthDrivers._panthera import speech_pipeline
 from synthDrivers._panthera.audio import _silence
+from synthDrivers._panthera.basedriver import WorkQueue
 from synthDrivers._panthera.constants import OUT_RATE
 
 
@@ -42,7 +43,7 @@ def _bare(join, player=None, driverClass=SynthDriver):
     text -- ten milliseconds a character -- so a test can tell which audio
     an index landed beside."""
     d = driverClass.__new__(driverClass)
-    d._queue = queue.Queue()
+    d._queue = WorkQueue(d._cancelCount)
     d._audioQueue = queue.Queue()
     d._joinSentences = join
     d._lastSpeechEpoch = 0
@@ -111,7 +112,7 @@ def _cancelDuringRender(join, driverClass):
     d._retiring = False
     waits, beforeReplacement, rendered = [], [], []
 
-    class ObservedQueue(queue.Queue):
+    class ObservedQueue(WorkQueue):
         def get(self, block=True, timeout=None):
             if timeout is not None:
                 waits.append(timeout)
@@ -119,7 +120,7 @@ def _cancelDuringRender(join, driverClass):
                 return super().get(block=False)
             return super().get(block=block)
 
-    d._queue = ObservedQueue()
+    d._queue = ObservedQueue(d._cancelCount)
     old = S1 * 15  # Longer than JOIN_MAX_CHARS; no wait on this first post.
 
     def render(text, wpm, voice, pitch=0, sink=None, volume=0):
@@ -488,3 +489,82 @@ def test_the_drain_reports_whatever_a_silent_device_left_behind(monkeypatch):
     d._marksDrained()
     assert [i for _t, i in r.seen] == [6]
     assert d._fedBytes == 0 and d._playedBytes == 0 and not d._marks
+
+
+# -- a cancel in the instant after the worker takes an item (#51) -----------
+
+def _cancelsAfterTaking(d, then=lambda: None):
+    """Make the next `get()` return its item and have the key press land
+    before the caller can do anything with it -- the instant the worker has an
+    utterance in hand and has not yet noted which cancel it came after."""
+    take = d._queue.get
+    state = {"armed": True}
+
+    def get(*a, **k):
+        item = take(*a, **k)
+        if state["armed"] and item is not None:
+            state["armed"] = False
+            d.cancel()
+            then()
+        return item
+    d._queue.get = get
+
+
+def _cancellable(join):
+    d = _bare(join)
+    d._markerStreaming = not join
+    d._cancelEvent = None
+    d._rendering = False
+    d._retiring = False
+    return d
+
+
+@pytest.mark.parametrize("join", [True, False])
+def test_an_item_taken_just_before_a_cancel_is_not_spoken_after_it(join):
+    """panthera-speech#51 (ssi263-speech#34, the same class).  The worker took
+    an item and only then read the cancel count, so a cancel between the two
+    stamped a line queued BEFORE it as one from after it: the line before was
+    heard after the interruption, in front of what the user had asked for."""
+    d = _cancellable(join)
+    rendered = []
+
+    def render(text, wpm, voice, pitch=0, sink=None, volume=0):
+        rendered.append(text)
+        sink(_silence(10))
+        return b""
+    d._render = render
+
+    def then():
+        d._queue.put([("text", "the new line")])
+        d._queue.put(None)
+    _cancelsAfterTaking(d, then)
+    d._queue.put([("text", "the line before"), ("index", 1)])
+    d._run()
+    assert rendered == ["the new line"]
+
+
+def test_a_line_the_joiner_took_just_before_a_cancel_is_not_handed_back():
+    """The same instant, in the joiner (#51): it took the next line to join,
+    the cancel emptied the queue, and seeing the cancel it put that line back
+    -- into the queue the cancel had just emptied, to be spoken after it."""
+    d = _cancellable(True)
+    d._lastSpeechEpoch = d._epoch
+    take = d._queue.get
+    _cancelsAfterTaking(d)
+    d._queue.put([("text", S1), ("index", 2)])
+    d._join([("text", S1), ("index", 1)], d._epoch)
+    d._queue.get = take
+    assert _drain(d._queue) == []
+
+
+def test_a_line_that_arrives_after_the_cancel_still_goes_back_to_the_front():
+    """What the joiner's hand-back is for, and must go on doing: a line queued
+    AFTER the cancel belongs to the run that follows, in its place."""
+    d = _cancellable(True)
+    d._lastSpeechEpoch = d._epoch
+    first, second = [("text", "first"), ("index", 2)], [("text", "second")]
+    d.cancel()
+    d._queue.put(first)
+    d._queue.put(second)
+    d._join([("text", S1), ("index", 1)], d._epoch - 1)   # a stale item's join
+    assert _drain(d._queue) == [first, second]

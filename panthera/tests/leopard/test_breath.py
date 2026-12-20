@@ -119,7 +119,8 @@ def test_joining_two_lines_is_what_makes_them_breathe(driver):
     the part that says the joining was worth doing.
     """
     import queue
-    driver._queue = queue.Queue()
+    from synthDrivers._panthera.basedriver import WorkQueue
+    driver._queue = WorkQueue(driver._cancelCount)
     driver._audioQueue = queue.Queue()
     driver._joinSentences = True
     driver._lastSpeechEpoch = driver._epoch
