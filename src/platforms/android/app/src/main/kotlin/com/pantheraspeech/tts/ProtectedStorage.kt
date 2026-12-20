@@ -46,12 +46,16 @@ object ProtectedStorage {
      * leaves both folders as they were. -> the bytes moved.
      *
      * `swap` is handed the last step as a function to run, once the copy is
-     * proven: the folder in protected storage replaced, and the original
-     * removed.  Either may be the one a worker process has mapped -- a
+     * proven: the folder in protected storage replaced.  It, or the original
+     * that is about to go, may be the one a worker process has mapped -- a
      * generation speaks from the inbox until it has been moved -- and this
      * replaced it under the worker without a word, as the zip import did
      * (panthera-speech#41).  The engine runs the swap with that generation's
-     * worker stopped and none able to start (PantheraWorkers.whileStopped). */
+     * worker stopped and none able to start (PantheraWorkers.whileStopped).
+     * The original is removed after the swap has returned, not inside it:
+     * protected storage is looked in first, so no worker started from then on
+     * can choose the original, and 670 MB of unlinking is not a thing to make
+     * speech wait for. */
     fun move(from: File, gen: String, into: File,
              progress: (Long, Long) -> Unit = { _, _ -> },
              cancelled: () -> Boolean = { false },
@@ -90,8 +94,6 @@ object ProtectedStorage {
             swap {
                 if (live.exists()) live.deleteRecursively()
                 if (!staging.renameTo(live)) throw IOException("could not move $gen into place")
-                // The copy is checked and in place. Only now does the original go.
-                source.deleteRecursively()
                 swapped = true
             }
             if (!swapped) throw IOException("the move of $gen was not put in place")
@@ -99,6 +101,8 @@ object ProtectedStorage {
             staging.deleteRecursively()
             throw e
         }
+        // The copy is checked and in place. Only now does the original go.
+        source.deleteRecursively()
         return total
     }
 

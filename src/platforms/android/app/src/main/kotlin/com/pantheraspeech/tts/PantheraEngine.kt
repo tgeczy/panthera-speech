@@ -380,10 +380,13 @@ object PantheraEngine {
     // ---- moving data into protected storage --------------------------------
     //
     // A generation found in the inbox or the old internal folder is copied
-    // into protected storage and then removed from where it was.  The engine
-    // keeps working throughout: a worker that already has the old copy mapped
-    // keeps it until it is next replaced, and the lookup finds whichever copy
-    // exists.  One move at a time, and never on the main thread.
+    // into protected storage and then removed from where it was.  The copy
+    // is made with the engine speaking; for the last step -- the folder put
+    // in place -- that generation's worker is stopped and none is started
+    // (PantheraWorkers.whileStopped), so speech in it waits a moment and an
+    // utterance in flight is cut.  It used to leave the worker running, with
+    // the replaced folder still mapped.  One move at a time, and never on the
+    // main thread.
 
     private val migrateLock = Any()
     @Volatile private var unlockWatcher: BroadcastReceiver? = null
@@ -673,16 +676,20 @@ object PantheraEngine {
     private fun open(ctx: Context, gen: String, phrasing: String = settings(ctx, gen).phrasing,
                      inflection: Int = settings(ctx, gen).inflection): IPantheraWorker {
         val requested = if (supportsPhrasing(gen)) phrasing else "leopard"
+        // Before a worker is asked for, so that no data means no process
+        // started for it...
+        genRoot(ctx, gen) ?: error("Engine data missing for $gen")
         var next = PantheraWorkers.get(ctx, gen)
-        // After the worker, not before: get() waits while this generation's
+        // ...and again after, each time: get() waits while this generation's
         // folder is being replaced or moved, and a root chosen before the wait
         // may be the inbox copy that has just been moved away.
-        val root = genRoot(ctx, gen) ?: error("Engine data missing for $gen")
+        var root = genRoot(ctx, gen) ?: error("Engine data missing for $gen")
         var hz = next.open(mtIn(root, gen).absolutePath, sdIn(root, gen).absolutePath, requested, inflection)
         if (hz == PantheraWorkerService.RECONFIGURE) {
             worker = null
             PantheraWorkers.restart(gen)
             next = PantheraWorkers.get(ctx, gen)
+            root = genRoot(ctx, gen) ?: error("Engine data missing for $gen")
             hz = next.open(mtIn(root, gen).absolutePath, sdIn(root, gen).absolutePath, requested, inflection)
         }
         check(hz > 0) { "Engine could not open: $gen" }

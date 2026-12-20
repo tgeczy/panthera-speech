@@ -70,8 +70,10 @@ class ProtectedStorageTest {
             seen.add("after old=${stale.exists()} source=${File(inbox, "lion").exists()} " +
                 "new=${File(protected, "lion/$first").exists()}")
         }
+        // The original is still there when the swap returns, and goes after.
         assertEquals(listOf("before old=true source=true new=false",
-                            "after old=false source=false new=true"), seen)
+                            "after old=false source=true new=true"), seen)
+        assertFalse(File(inbox, "lion").exists())
     }
 
     @Test fun aCallerThatDoesNotRunTheSwapIsNotToldItWorked() {
