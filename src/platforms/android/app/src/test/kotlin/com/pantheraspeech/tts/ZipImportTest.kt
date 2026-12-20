@@ -148,21 +148,59 @@ class ZipImportTest {
 
     /** panthera-speech#41: a generation's worker process has the old engine
      * mapped, and an import replaced the folder under it without a word.  The
-     * import now says which generation it is about to replace, once, while
-     * the old folder is still whole and the new one is not yet in its place. */
-    @Test fun aGenerationIsAnnouncedForRetirementJustBeforeItsFolderIsReplaced() {
+     * import hands its caller each generation's swap to run, once, while the
+     * old folder is still whole and the new one is not yet in its place -- so
+     * the caller can stop that generation's worker and keep another from
+     * starting until the new folder is there.  (3.4.0 only announced the
+     * swap; the next utterance then started a worker in the middle of it.) */
+    @Test fun theSwapOfOneGenerationIsHandedOverOnce() {
         val file = archive(engine("lion/"))
         for (source in sources(file)) {
             val root = temp.newFolder()
             val old = File(root, "lion/old-engine").apply { parentFile!!.mkdirs(); writeText("old") }
             val seen = ArrayList<String>()
-            ZipImport.extract(source, ZipImport.inspect(source), root, { _, _ -> }, { false }) { gen ->
-                seen.add("$gen old=${old.exists()} new=${File(root, "lion/" + ZipImport.MACINTALK).exists()}")
+            ZipImport.extract(source, ZipImport.inspect(source), root, { _, _ -> }, { false }) { gen, swap ->
+                seen.add("$gen before old=${old.exists()} new=${File(root, "lion/" + ZipImport.MACINTALK).exists()}")
+                swap()
+                seen.add("$gen after old=${old.exists()} new=${File(root, "lion/" + ZipImport.MACINTALK).exists()}")
             }
-            assertEquals(listOf("lion old=true new=false"), seen)
-            assertFalse(old.exists())
-            assertTrue(File(root, "lion/" + ZipImport.MACINTALK).isFile)
+            assertEquals(listOf("lion before old=true new=false", "lion after old=false new=true"), seen)
         }
+    }
+
+    /** The trap in a parameter that is a function taking a function: a
+     * caller that forgets to run what it is handed would import nothing and
+     * be told it had.  It is told otherwise, and the old folder stays. */
+    @Test fun aCallerThatDoesNotRunTheSwapIsNotToldItWorked() {
+        val file = archive(engine("lion/"))
+        val source = ZipImport.source(file)
+        val root = temp.newFolder()
+        val old = File(root, "lion/old-engine").apply { parentFile!!.mkdirs(); writeText("old") }
+        try {
+            ZipImport.extract(source, ZipImport.inspect(source), root, { _, _ -> }, { false }) { _, _ -> }
+            fail("an import that swapped nothing reported success")
+        } catch (e: java.io.IOException) { /* expected */ }
+        assertTrue(old.exists())
+        assertEquals(listOf("lion"), root.list()!!.toList())
+    }
+
+    /** A check that outlives its screen can be told to stop reading: a
+     * source that cannot be seeked is read to its end, and one that stalls
+     * would otherwise be read for ever. */
+    @Test fun aCheckThatIsCancelledStopsReading() {
+        val file = archive(engine("lion/"))
+        var polls = 0
+        val streamed = ZipImport.Source(file.name, file.length(), { file.inputStream() })
+        try {
+            ZipImport.inspect(streamed) { ++polls > 1 }
+            fail("expected the cancel")
+        } catch (e: ZipImport.Cancelled) { /* expected */ }
+        assertNull(ZipImport.inspect(streamed) { false }.refusal)
+        polls = 0
+        try {
+            ZipImport.inspect(ZipImport.source(file)) { ++polls > 0 }
+            fail("expected the cancel from a file too")
+        } catch (e: ZipImport.Cancelled) { /* expected */ }
     }
 
     @Test fun aSingleEngineAtTheRootStillImports() {

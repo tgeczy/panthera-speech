@@ -151,10 +151,14 @@ object ZipImport {
         val bytes: Long get() = found.sumOf { it.bytes }
     }
 
-    fun inspect(source: Source): Plan {
+    /** `cancelled()` is polled as the check reads -- entry by entry from a
+     * file, block by block from a source that cannot be seeked -- and stops
+     * it with [Cancelled]: a check outlives the screen that started it, and a
+     * source that stalls would otherwise be read for ever. */
+    fun inspect(source: Source, cancelled: () -> Boolean = { false }): Plan {
         val channel = source.channel()
-        return if (channel != null) channel.use { inspectSeekable(it) }
-        else inspectStreamed(source)
+        return if (channel != null) channel.use { inspectSeekable(it, cancelled) }
+        else inspectStreamed(source, cancelled)
     }
 
     /** The version in a plist: `CFBundleVersion`, else the short version. */
@@ -493,21 +497,25 @@ object ZipImport {
         }
     }
 
-    private fun inspectSeekable(channel: FileChannel): Plan = try {
+    private fun inspectSeekable(channel: FileChannel, cancelled: () -> Boolean): Plan = try {
         val entries = centralDirectory(channel)
-        plan(entries) { readEntry(channel, it, capFor(it.name)) }
+        if (cancelled()) throw Cancelled()
+        plan(entries) { if (cancelled()) throw Cancelled(); readEntry(channel, it, capFor(it.name)) }
+    } catch (e: Cancelled) {
+        throw e
     } catch (e: IOException) {
         Plan(emptyList(), "This is not a zip file this app can read (${e.message}).")
     }
 
     // ---- front to back, for a source that cannot be seeked -----------------
 
-    private fun inspectStreamed(source: Source): Plan = try {
+    private fun inspectStreamed(source: Source, cancelled: () -> Boolean): Plan = try {
         val entries = ArrayList<Entry>()
         val kept = HashMap<String, ByteArray>()
         var keptBytes = 0L
         ZipInputStream(BufferedInputStream(source.open(), 1 shl 16), NAMES).use { zip ->
             while (true) {
+                if (cancelled()) throw Cancelled()
                 val e = zip.nextEntry ?: break
                 val name = cleanName(e.name)
                 val wanted = name != null && (name.endsWith("/$INFO_PLIST") || name == INFO_PLIST ||
@@ -528,11 +536,17 @@ object ZipImport {
                     if (got.bytes != null) { kept[name] = got.bytes; keptBytes += got.bytes.size }
                     else {                                 // too big to keep: count the rest
                         val buffer = ByteArray(1 shl 16)
-                        while (true) { val n = zip.read(buffer); if (n < 0) break; size += n }
+                        while (true) {
+                            if (cancelled()) throw Cancelled()
+                            val n = zip.read(buffer); if (n < 0) break; size += n
+                        }
                     }
                 } else {
                     val buffer = ByteArray(1 shl 16)
-                    while (true) { val n = zip.read(buffer); if (n < 0) break; size += n }
+                    while (true) {
+                        if (cancelled()) throw Cancelled()
+                        val n = zip.read(buffer); if (n < 0) break; size += n
+                    }
                 }
                 entries.add(Entry(e.name, size, e.compressedSize, e.method, -1))
                 zip.closeEntry()
@@ -540,6 +554,8 @@ object ZipImport {
         }
         if (entries.isEmpty()) throw IOException("no entries")
         plan(entries) { kept[cleanName(it.name)] }
+    } catch (e: Cancelled) {
+        throw e
     } catch (e: IOException) {
         // Android's own ZipInputStream refuses a `..` path before this code
         // sees it; the refusal reads the same either way.
@@ -559,16 +575,20 @@ object ZipImport {
      * -1 when the source would not say its size. `cancelled()` is polled
      * between writes. Returns the generations now in place.
      *
-     * `retire(generation)` is called just before a generation's folder is
-     * replaced, with the old one still whole (panthera-speech#41).  That
-     * generation's worker has the old engine and its voice banks mapped, in a
-     * process of its own, and nothing told it: after an import of another
-     * build the old binary went on speaking with the new voice files until the
-     * worker happened to be retired for some other reason.  Removal has always
-     * retired the worker first; the comment there said an import did too. */
+     * `swap(generation, run)` is handed each generation's swap as a function
+     * to run, once, with the old folder still whole (panthera-speech#41).
+     * That generation's worker has the old engine and its voice banks mapped,
+     * in a process of its own, and nothing told it: after an import of
+     * another build the old binary went on speaking with the new voice files
+     * until the worker happened to be retired for some other reason.  3.4.0
+     * announced the swap, and the settings screen retired the worker -- but
+     * the next utterance starts another, and one started between the retiring
+     * and the rename mapped the old folder all the same.  So the caller is
+     * given the swap itself, and runs it with the worker stopped and none
+     * able to start (PantheraWorkers.whileStopped).  Removal does the same. */
     fun extract(source: Source, plan: Plan, root: File,
                 progress: (Long, Long) -> Unit, cancelled: () -> Boolean,
-                retire: (String) -> Unit = {}): List<String> {
+                swap: (String, () -> Unit) -> Unit = { _, run -> run() }): List<String> {
         check(plan.refusal == null && plan.found.isNotEmpty()) { "nothing to import" }
         // The longest prefix wins, so a zip with an engine at its top and
         // another under lion/ sends lion/'s files to lion.
@@ -602,14 +622,24 @@ object ZipImport {
             // Everything is on disk. Now, and only now, the swap, in the
             // order the plan named them.
             val done = ArrayList<String>()
+            // All of them complete before any is replaced: a zip of two
+            // generations, the second cut short, must not replace the first.
+            for (found in plan.found)
+                if (!File(targets.first { it.first === found }.second, MACINTALK).isFile)
+                    throw IOException("the import of ${found.gen} is incomplete")
             for (found in plan.found) {
                 val dir = targets.first { it.first === found }.second
                 val gen = found.gen!!
-                if (!File(dir, MACINTALK).isFile) throw IOException("the import of $gen is incomplete")
                 val live = File(root, gen)
-                retire(gen)
-                if (live.exists()) live.deleteRecursively()
-                if (!dir.renameTo(live)) throw IOException("could not move $gen into place")
+                // A caller that is handed the swap and does not run it would
+                // otherwise be told the import had worked.
+                var swapped = false
+                swap(gen) {
+                    if (live.exists()) live.deleteRecursively()
+                    if (!dir.renameTo(live)) throw IOException("could not move $gen into place")
+                    swapped = true
+                }
+                if (!swapped) throw IOException("the import of $gen was not put in place")
                 done.add(gen)
             }
             progress(source.size, source.size)

@@ -40,6 +40,7 @@ class SettingsActivity : Activity() {
     private var engineHolder: LinearLayout? = null
     private var importDialog: android.app.AlertDialog? = null
     private var checkingDialog: android.app.AlertDialog? = null
+    private var confirmDialog: android.app.AlertDialog? = null
     private var importBar: android.widget.ProgressBar? = null
     private var importMessage: TextView? = null
     private var importAnnounced = -1
@@ -162,7 +163,7 @@ class SettingsActivity : Activity() {
         importJob?.let { attachImport(it) } ?: importCheck?.let { Unit }
             ?: intent?.getStringExtra("import")?.takeIf { TestHooks.route(fresh) }?.let { arg ->
             val source = if (arg.startsWith("content:") || arg.startsWith("file:"))
-                ZipImport.source(this, Uri.parse(arg)) else ZipImport.source(File(arg))
+                ZipImport.source(applicationContext, Uri.parse(arg)) else ZipImport.source(File(arg))
             importZip(source, confirm = TestHooks.confirm(debuggable))
         }
     }
@@ -186,7 +187,7 @@ class SettingsActivity : Activity() {
         if (requestCode != REQUEST_ZIP) return
         val uri = data?.data
         if (resultCode != RESULT_OK || uri == null) { importStatus.text = "No zip chosen."; return }
-        importZip(ZipImport.source(this, uri), confirm = true)
+        importZip(ZipImport.source(applicationContext, uri), confirm = true)
     }
 
     // ---- importing a zip ----------------------------------------------------
@@ -242,9 +243,16 @@ class SettingsActivity : Activity() {
      * service with it, and the plan lost.  ssi263-speech's design for the
      * same class (e3d43be, #49). */
     private fun attachCheck(check: ImportCheck) {
-        if (check.listener === checkListener && checkingDialog?.isShowing == true) return
+        if (check.listener === checkListener &&
+            (checkingDialog?.isShowing == true || confirmDialog?.isShowing == true)) return
+        // Another screen of this app had it -- two can be resumed at once in
+        // split screen -- and its dialogs go: a "Checking zip" left behind
+        // there could cancel the check this screen is now showing.
+        check.release?.invoke()
+        check.release = { dropCheckDialogs() }
+        check.listener = checkListener
+        if (check.plan != null) { checkDone(check); return }   // done while no screen was attached
         importStatus.text = "Checking ${check.source.name}…"
-        checkingDialog?.dismiss()
         // Cancel, because the check now outlives the screen: a source that
         // never ends -- a stalled cloud read -- would otherwise hold every
         // screen of the app behind this dialog until a force stop.
@@ -253,8 +261,6 @@ class SettingsActivity : Activity() {
             .setMessage("Reading what is inside ${check.source.name}…")
             .setNegativeButton("Cancel") { _, _ -> cancelCheck(check) }
             .setCancelable(false).create().also { it.show() }
-        check.listener = checkListener
-        if (check.plan != null) checkDone(check)        // done while no screen was attached
     }
 
     /** This screen's own listener, so that it lets go of the check only if
@@ -263,31 +269,52 @@ class SettingsActivity : Activity() {
      * one in front shows the check and takes its outcome. */
     private val checkListener: (ImportCheck) -> Unit = { c -> runOnUiThread { checkDone(c) } }
 
-    private fun detachCheck() {
-        // This screen's dialog goes whatever became of the check: in split
-        // screen another instance may have taken it, or it may be done.
+    private fun dropCheckDialogs() {
         checkingDialog?.dismiss(); checkingDialog = null
+        confirmDialog?.dismiss(); confirmDialog = null
+    }
+
+    private fun detachCheck() {
+        // This screen's dialogs go whatever became of the check: another
+        // instance may have taken it, or it may be done.  The check itself,
+        // and a plan waiting for its answer, stay for the next screen.
+        dropCheckDialogs()
         val check = importCheck ?: return
-        if (check.listener === checkListener) check.listener = null
+        if (check.listener === checkListener) { check.listener = null; check.release = null }
+    }
+
+    /** The check is over: answered, refused or cancelled. */
+    private fun endCheck(check: ImportCheck) {
+        check.listener = null
+        check.release = null
+        if (importCheck === check) importCheck = null
     }
 
     private fun cancelCheck(check: ImportCheck) {
         check.cancelled = true
-        check.listener = null
-        if (importCheck === check) importCheck = null
-        checkingDialog?.dismiss(); checkingDialog = null
+        endCheck(check)
+        dropCheckDialogs()
         importStatus.text = "Not imported."
     }
 
+    /** The check has a plan.  A refusal is said and the check is over; a plan
+     * to import **stays until it is answered**, because the question is where
+     * a person spends the time -- reading what will be replaced -- and in
+     * 3.4.0 a screen rebuilt underneath it lost the plan with the dialog: the
+     * fix for #38 kept the check across a rebuild and not the question that
+     * follows it.  The screen in front asks again. */
     private fun checkDone(check: ImportCheck) {
         if (isFinishing || isDestroyed || importCheck !== check) return
         val plan = check.plan ?: return
-        importCheck = null
-        check.listener = null
+        if (confirmDialog?.isShowing == true) return
         checkingDialog?.dismiss(); checkingDialog = null
         val source = check.source
-        val confirm = check.confirm
-        Log.i("PantheraImport", "plan for ${source.name}: ${plan.found.size} found, refusal ${plan.refusal != null}")
+        // One line per check, which the device test counts: the outcome
+        // reached a screen, and was not found twice.
+        if (!check.told) {
+            check.told = true
+            Log.i("PantheraImport", "plan for ${source.name}: ${plan.found.size} found, refusal ${plan.refusal != null}")
+        }
         val root = PantheraEngine.dataRoot(this)
         val refusal = plan.refusal ?: run {
             root.mkdirs()
@@ -298,6 +325,7 @@ class SettingsActivity : Activity() {
             else null
         }
         if (refusal != null) {
+            endCheck(check)
             importStatus.text = "Not imported."
             android.app.AlertDialog.Builder(this)
                 .setTitle("Cannot import ${source.name}").setMessage(refusal)
@@ -313,12 +341,26 @@ class SettingsActivity : Activity() {
         val message = lines.joinToString("\n\n") +
             "\n\nInto this app's protected storage, where the voices can speak " +
             "before the phone is unlocked."
-        if (!confirm) { startImport(source, plan, root); return }
-        android.app.AlertDialog.Builder(this)
+        if (!check.confirm) { endCheck(check); startImport(source, plan, root); return }
+        Log.i("PantheraImport", "asking about ${source.name}")
+        importStatus.text = "Waiting for your answer about ${source.name}."
+        confirmDialog = android.app.AlertDialog.Builder(this)
             .setTitle("Import engine data?").setMessage(message)
-            .setPositiveButton("OK") { _, _ -> startImport(source, plan, root) }
-            .setNegativeButton("Cancel") { _, _ -> importStatus.text = "Not imported." }
-            .show()
+            .setPositiveButton("OK") { _, _ ->
+                confirmDialog = null
+                if (importCheck === check) { endCheck(check); startImport(source, plan, root) }
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                confirmDialog = null
+                endCheck(check); importStatus.text = "Not imported."
+            }
+            // Back: an answer too.  Only a person's cancel comes here; this
+            // screen putting its own dialog away is a dismiss.
+            .setOnCancelListener {
+                confirmDialog = null
+                endCheck(check); importStatus.text = "Not imported."
+            }
+            .create().also { it.show() }
     }
 
     private fun startImport(source: ZipImport.Source, plan: ZipImport.Plan, root: File) {
@@ -411,11 +453,15 @@ class SettingsActivity : Activity() {
         @Volatile var plan: ZipImport.Plan? = null
         @Volatile var listener: ((ImportCheck) -> Unit)? = null
         @Volatile var cancelled = false
+        /** Main thread only: the outcome has been logged, and how the screen
+         * holding the check puts its dialogs away when another takes it. */
+        var told = false
+        var release: (() -> Unit)? = null
         fun start() = Thread({
             // Throwable, not Exception: an OutOfMemoryError here, uncaught,
             // took the process down and the TTS service with it (#55).  The
             // import thread already catches everything; so does this.
-            plan = try { ZipImport.inspect(source) }
+            plan = try { ZipImport.inspect(source) { cancelled } }
                 catch (e: Throwable) { ZipImport.Plan(emptyList(), "The zip could not be read: ${e.message ?: e.javaClass.simpleName}") }
             if (!cancelled) listener?.invoke(this)
         }, "panthera-zip-check").start()
@@ -436,12 +482,10 @@ class SettingsActivity : Activity() {
                     // or every 4 MB when the size is unknown, is not.
                     val step = if (t > 0) d * 500 / t else d shr 22
                     if (step != lastStep) { lastStep = step; listener?.invoke(this) }
-                }, { cancelled }) { gen ->
-                    // Best effort, as removal's is: a generation never spoken
-                    // has no worker, and one that will not stop is no reason
-                    // to refuse an import that is already on disk.
-                    try { PantheraWorkers.restart(gen) }
-                    catch (e: Throwable) { Log.w("Panthera", "worker for $gen did not retire", e) }
+                }, { cancelled }) { gen, swap ->
+                    // With that generation's worker stopped, and none able to
+                    // start until its new folder is in place.
+                    PantheraWorkers.whileStopped(gen, swap)
                 }
             }
             listener?.invoke(this)

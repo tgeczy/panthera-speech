@@ -528,13 +528,15 @@ object PantheraEngine {
             // Retiring is best-effort: a generation that was never spoken has
             // no worker to retire, and a worker that will not die is not a
             // reason to refuse the removal -- its files unlink either way and
-            // the space returns when it exits.
-            try { PantheraWorkers.restart(gen) }
-            catch (e: Throwable) { Log.w("PantheraEngine", "worker for $gen did not retire", e) }
-            for (folder in generationFolders(ctx, gen)) {
-                val size = ProtectedStorage.size(folder)
-                if (folder.deleteRecursively()) freed += size
-                else Log.w("PantheraEngine", "could not remove $folder")
+            // the space returns when it exits.  And no worker starts for it
+            // until its folders are gone (PantheraWorkers.whileStopped): one
+            // started halfway would map half an engine.
+            PantheraWorkers.whileStopped(gen) {
+                for (folder in generationFolders(ctx, gen)) {
+                    val size = ProtectedStorage.size(folder)
+                    if (folder.deleteRecursively()) freed += size
+                    else Log.w("PantheraEngine", "could not remove $folder")
+                }
             }
         }
         forgetGenerations(ctx, wanted)

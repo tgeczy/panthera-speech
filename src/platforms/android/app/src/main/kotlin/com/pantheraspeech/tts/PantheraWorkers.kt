@@ -78,11 +78,30 @@ internal object PantheraWorkers {
         synchronized(lock) { if (connections[generation] === connection) connections.remove(generation) }
     }
 
+    private val gates = mutableMapOf<String, WorkerGate>()
+    private fun gate(generation: String) = synchronized(lock) { gates.getOrPut(generation) { WorkerGate() } }
+
+    /** Run `block` -- this generation's folder being replaced, or removed --
+     * with its worker gone and none able to start until it returns: see
+     * WorkerGate.  One gate per generation, so the others go on speaking.
+     * The gate shuts first, so nothing can start between the old worker
+     * dying and the block beginning.  Retiring is best effort, as it always
+     * was: a generation never spoken has no worker, and one that will not
+     * stop is no reason to refuse an import that is already on disk. */
+    fun <T> whileStopped(generation: String, block: () -> T): T = gate(generation).held {
+        try { restart(generation) }
+        catch (e: Throwable) { android.util.Log.w("PantheraEngine", "worker for $generation did not retire", e) }
+        block()
+    }
+
     // Synthesis callers are serialized. Lifecycle callbacks and stop are not.
     fun get(context: Context, generation: String): IPantheraWorker {
         check(Looper.myLooper() != Looper.getMainLooper())
         val ctx = context.applicationContext
         while (true) {
+            // Not while this generation's folder is being replaced or removed:
+            // a worker started now would map the old engine, or half of one.
+            check(gate(generation).await(30_000)) { "Engine data is being replaced: $generation" }
             val connection = synchronized(lock) {
                 connections[generation] ?: Connection(ctx).also { connection ->
                     val service = when (generation) {
