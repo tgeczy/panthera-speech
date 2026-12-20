@@ -52,13 +52,17 @@ UsedUserAreasWarning=no
 ; i386 either way because Apple's engine is.
 Source: "{#StageDir}\x86\panthera_sapi.dll"; DestDir: "{app}\x86"
 Source: "{#StageDir}\x86\panthera_host.exe"; DestDir: "{app}\x86"
-Source: "{#StageDir}\x64\panthera_sapi.dll"; DestDir: "{app}\x64"; Check: Is64BitInstallMode
-Source: "{#StageDir}\x64\panthera_host.exe"; DestDir: "{app}\x64"; Check: Is64BitInstallMode
+Source: "{#StageDir}\x64\panthera_sapi.dll"; DestDir: "{app}\x64"; Flags: ignoreversion; Check: Is64BitInstallMode
+Source: "{#StageDir}\x64\panthera_host.exe"; DestDir: "{app}\x64"; Flags: ignoreversion; Check: Is64BitInstallMode
 ; The settings launcher in the bitness of the Windows it lands on: 32-bit
 ; Windows cannot run the x64 one, and on 64-bit Windows an x86 one would start
 ; the 32-bit PowerShell (panthera-speech#37).
-Source: "{#StageDir}\panthera_settings.exe"; DestDir: "{app}"; Check: Is64BitInstallMode
-Source: "{#StageDir}\x86\panthera_settings.exe"; DestDir: "{app}"; Check: not Is64BitInstallMode
+; `ignoreversion` on everything that depends on the install mode: an upgrade
+; on 32-bit Windows finds the other width's file there from 3.3.3 or earlier,
+; and Setup keeps a file whose version number is the same -- which the 64-bit
+; and 32-bit Pythons' are.
+Source: "{#StageDir}\panthera_settings.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: Is64BitInstallMode
+Source: "{#StageDir}\x86\panthera_settings.exe"; DestDir: "{app}"; Flags: ignoreversion; Check: not Is64BitInstallMode
 Source: "{#StageDir}\settings.ps1"; DestDir: "{app}"
 Source: "{#StageDir}\settings.cmd"; DestDir: "{app}"
 Source: "{#StageDir}\extract.py"; DestDir: "{app}"
@@ -69,8 +73,8 @@ Source: "{#StageDir}\Panthera-MIT.txt"; DestDir: "{app}\licenses"
 ; The embeddable Python that runs the extractor, so extraction works on a
 ; machine with no Python of its own.  python.org-official bits, unmodified
 ; but for the ._pth naming the app folder on sys.path; still no Apple data.
-Source: "{#StageDir}\python\*"; DestDir: "{app}\python"; Flags: recursesubdirs; Check: Is64BitInstallMode
-Source: "{#StageDir}\python-x86\*"; DestDir: "{app}\python"; Flags: recursesubdirs; Check: not Is64BitInstallMode
+Source: "{#StageDir}\python\*"; DestDir: "{app}\python"; Flags: recursesubdirs ignoreversion; Check: Is64BitInstallMode
+Source: "{#StageDir}\python-x86\*"; DestDir: "{app}\python"; Flags: recursesubdirs ignoreversion; Check: not Is64BitInstallMode
 
 [Dirs]
 ; The machine-wide settings file lives here, and every standard account
