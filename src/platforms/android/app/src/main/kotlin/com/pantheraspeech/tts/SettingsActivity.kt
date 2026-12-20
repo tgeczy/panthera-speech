@@ -300,7 +300,7 @@ class SettingsActivity : Activity() {
     /** The check has a plan.  A refusal is said and the check is over; a plan
      * to import **stays until it is answered**, because the question is where
      * a person spends the time -- reading what will be replaced -- and in
-     * 3.4.0 a screen rebuilt underneath it lost the plan with the dialog: the
+     * the first fix a screen rebuilt underneath it lost the plan with the dialog: the
      * fix for #38 kept the check across a rebuild and not the question that
      * follows it.  The screen in front asks again. */
     private fun checkDone(check: ImportCheck) {

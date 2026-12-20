@@ -7,10 +7,6 @@ it, and the release was read by a second reviewer before it went out. The
 voices sound the way they always have: the same text gives the same audio as
 3.3.3, apart from the specific faults listed here.
 
-This is the release after 3.3.3. A 3.4.0 was out for a few hours on the same
-day and has been withdrawn; if you installed it, this replaces it, and Check
-for updates will offer it.
-
 ## Where to get Panthera
 
 Panthera is published only at

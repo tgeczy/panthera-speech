@@ -151,7 +151,7 @@ class ZipImportTest {
      * import hands its caller each generation's swap to run, once, while the
      * old folder is still whole and the new one is not yet in its place -- so
      * the caller can stop that generation's worker and keep another from
-     * starting until the new folder is there.  (3.4.0 only announced the
+     * starting until the new folder is there.  (The first fix only announced the
      * swap; the next utterance then started a worker in the middle of it.) */
     @Test fun theSwapOfOneGenerationIsHandedOverOnce() {
         val file = archive(engine("lion/"))

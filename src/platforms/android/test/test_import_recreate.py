@@ -20,7 +20,7 @@ Dark mode is put back as it was.
     python test_import_recreate.py [--tries 3] [--confirm]     (ANDROID_SERIAL picks the device)
 
 `--confirm` adds the second half: a plan waiting for its answer survives a
-rebuild too (3.4.0 kept the check across a rebuild and lost the question that
+rebuild too (the first fix kept the check across a rebuild and lost the question that
 follows it).  A tiny zip the check accepts as a Lion engine is started the
 same way; a release build asks "Import engine data?" and waits.  Dark mode is
 switched while it waits, and the rebuilt screen must ask again, with the

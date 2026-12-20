@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """An upgrade on 32-bit Windows replaces the 64-bit files it finds.
 
-Until 3.4.0 the installer put the 64-bit settings launcher and the 64-bit
-Python down on every Windows (panthera-speech#37).  3.4.0 installs the pair
+Through 3.3.3 the installer put the 64-bit settings launcher and the 64-bit
+Python down on every Windows (panthera-speech#37).  3.4.1 installs the pair
 that matches -- but Setup keeps an existing file whose version number is the
 same as the new one's unless told otherwise, and the 64-bit and 32-bit builds
 of Python 3.8.10 carry the same number.  So an upgrade on 32-bit Windows kept

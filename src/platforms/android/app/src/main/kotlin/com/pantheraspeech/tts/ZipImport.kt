@@ -580,7 +580,7 @@ object ZipImport {
      * That generation's worker has the old engine and its voice banks mapped,
      * in a process of its own, and nothing told it: after an import of
      * another build the old binary went on speaking with the new voice files
-     * until the worker happened to be retired for some other reason.  3.4.0
+     * until the worker happened to be retired for some other reason.  The first fix
      * announced the swap, and the settings screen retired the worker -- but
      * the next utterance starts another, and one started between the retiring
      * and the rename mapped the old folder all the same.  So the caller is
