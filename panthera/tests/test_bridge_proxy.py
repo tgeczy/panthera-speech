@@ -108,8 +108,8 @@ def proxy(request):
     # `module.SynthDriver` is the real driver here: the executable exists on
     # this machine, so `driverFor` hands back the class unchanged and never
     # builds a proxy of its own.  Taking it this way rather than reaching for
-    # `PantheraDriver` also covers Tiger, whose driver predates the shared
-    # body and descends from nothing in common with the other three.
+    # `PantheraDriver` also covers Tiger, which shares `MacSpeechDriver` with
+    # the other three and not that body.
     real = module.SynthDriver
     if not os.path.isfile(module.HOST_EXE):
         pytest.skip("no panthera_host.exe; the module may have bound a proxy")

@@ -74,31 +74,17 @@ add-on, each by breaking it and being told.  They apply here unchanged.
    drains that queue, and NVDA cancels between changing a setting and speaking
    the confirmation of it.
 """
-#: `logging.DEBUG`, never `log.DEBUG`.
-#:
-#: NVDA's own logger takes `DEBUG` into its class body with `from
-#: logging import DEBUG`, so the two are the same number -- but the
-#: logger inside NVDA's 32-bit bridge host is a plain
-#: `logging.getLogger()` with only `debugWarning` bolted onto it, and
-#: `log.DEBUG` raises `AttributeError` there.  Measured on a sign-in
-#: screen: the driver loaded, every setting and all 24 voices crossed
-#: the bridge, and then every single `speak` call raised before it
-#: reached the engine.
-import logging
 import os
 import sys
 import threading
 import time
 import queue
 
-import nvwave
-import speech.commands
 from logHandler import log
 from autoSettingsUtils.driverSetting import (BooleanDriverSetting, DriverSetting,
                                              NumericDriverSetting)
 from autoSettingsUtils.utils import StringParameterInfo
-from synthDriverHandler import (SynthDriver, VoiceInfo, synthDoneSpeaking,
-                                synthIndexReached)
+from synthDriverHandler import SynthDriver
 
 #: Re-exported, not merely used: the drivers and the tests reach for
 #: these as `pantheradriver.OUT_RATE` and the like, and moving a measured
@@ -204,6 +190,7 @@ def _fullVolumeByDefault(setting):
 # body serves both.  Each driver names its own as `TREE`, and everything here
 # reaches it through `self.TREE`.
 from . import bridge
+from .basedriver import MacSpeechDriver
 from . import pantheraabbrev
 from . import pantheranumbers
 from . import pantherastress
@@ -292,7 +279,7 @@ def _explainLater(folder, title, disc, extractor):
 #: What the host says on every single startup.  Not complaints, and the only
 
 
-class PantheraDriver(HostMixin, SpeechPipelineMixin, SynthDriver):
+class PantheraDriver(HostMixin, SpeechPipelineMixin, MacSpeechDriver):
     """Everything a generation's driver does, with the generation left out.
 
     A subclass supplies the seven attributes below and nothing else.  There is
@@ -457,25 +444,6 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, SynthDriver):
             defaultVal=True,
         ),
     )
-    #: **This set is advisory, not a filter.**  NVDA does not strip commands a
-    #: driver leaves out of it -- they arrive at `speak()` regardless and are
-    #: dropped there, silently, by falling off the end of the loop.  So a
-    #: missing entry here is *two* faults that look like one: callers that do
-    #: check it (MathCAT does) decline to send the command, and callers that
-    #: do not send it and are ignored.
-    #:
-    #: `RateCommand` was missing until 0.98.1.  Reported by **Amir**, whose
-    #: Typing & Spelling Rate add-on wraps every typed character and every
-    #: spelt letter in `[RateCommand(offset=N), ..., RateCommand()]` and had no
-    #: effect on any Panthera voice at any setting.  NVDA itself never emits
-    #: one -- only SSML and add-ons do -- which is exactly why nothing here had
-    #: ever noticed.
-    supportedCommands = {speech.commands.IndexCommand,
-                         speech.commands.BreakCommand,
-                         speech.commands.PitchCommand,
-                         speech.commands.RateCommand,
-                         speech.commands.VolumeCommand}
-    supportedNotifications = {synthIndexReached, synthDoneSpeaking}
 
     @classmethod
     def check(cls):
@@ -698,126 +666,7 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, SynthDriver):
         except Exception:
             return False
 
-    def _makePlayer(self):
-        """Build a WavePlayer across NVDA config generations.
-
-        Each attempt has to be a callable: building the argument dicts up front
-        would evaluate every config lookup before the first `try` could catch
-        anything.
-        """
-        import config
-        base = dict(channels=1, samplesPerSec=OUT_RATE, bitsPerSample=16)
-        try:
-            from nvwave import AudioPurpose
-            purpose = {"purpose": AudioPurpose.SPEECH}
-        except Exception:
-            purpose = {}
-
-        def modern():
-            return nvwave.WavePlayer(
-                outputDevice=config.conf["audio"]["outputDevice"],
-                **base, **purpose)
-
-        def legacy():
-            return nvwave.WavePlayer(
-                outputDevice=config.conf["speech"]["outputDevice"], **base)
-
-        def default():
-            return nvwave.WavePlayer(**base, **purpose)
-
-        def bare():
-            return nvwave.WavePlayer(1, OUT_RATE, 16)
-
-        last = None
-        for attempt in (modern, legacy, default, bare):
-            try:
-                return attempt()
-            except Exception as e:
-                last = e
-        raise last
-
-
-    def _wpm(self, adj=0):
-        """-> words per minute for the slider position.
-
-        The engine has no ceiling worth speaking of -- asked for 1500 wpm it
-        delivers 1598 and stays perfectly stable -- so rate boost simply
-        raises the top of the slider rather than doing anything clever.
-
-        `adj` is what NVDA asked for on top of the user's setting, on its own
-        0-100 rate scale -- a `RateCommand`, which is how an add-on asks for
-        typing or spelling to be read at a different speed.  Clamped rather
-        than scaled, exactly like the pitch offset beside it, so an add-on
-        asking for +100 gets the top of the slider rather than an error.
-        """
-        top = RATE_MAX_BOOST if self._rateBoost else RATE_MAX
-        rate = min(100, max(0, self._rate + adj))
-        return RATE_MIN + int(rate * (top - RATE_MIN) / 100)
-
-    def _pitchOffset(self, adj=0):
-        """-> tenths of a semitone away from the voice's own pitch.
-
-        `adj` is what NVDA asked for on top of the user's setting, on its
-        own 0-100 scale: a PitchCommand carrying the "capital pitch change
-        percentage", which is how a capital letter is meant to be marked.
-        The driver used to drop those commands, so that setting did
-        nothing at all no matter what it was set to.
-        """
-        pitch = min(100, max(0, self._pitch + adj))
-        return int((pitch - 50) * PITCH_SEMITONES * 10 / 50)
-
-
     # -- NVDA interface ----------------------------------------------------
-    def speak(self, speechSequence):
-        # What NVDA actually sent, when someone has turned debug logging on.
-        #
-        # Worth having permanently.  Every reported "it pauses in the middle
-        # of a sentence" so far has been about where the sequence was divided
-        # or what was in it, and that is invisible from this side without
-        # either a log or a guess.
-        if log.isEnabledFor(logging.DEBUG):
-            shape = []
-            for item in speechSequence:
-                if isinstance(item, str):
-                    shape.append(repr(item[:200]))
-                else:
-                    shape.append(type(item).__name__)
-            log.debug("%s: " % self.name + "sequence %s" % " | ".join(shape))
-        items = []
-        for item in speechSequence:
-            if isinstance(item, str):
-                # Put back the brackets NVDA's punctuation level took away,
-                # when the user asked for commands -- see text.rebuild_commands.
-                if self._acceptCommands:
-                    item = self._rebuildCommands(item)
-                items.append(("text", item))
-            elif isinstance(item, speech.commands.IndexCommand):
-                items.append(("index", item.index))
-            elif isinstance(item, speech.commands.BreakCommand):
-                # NVDA asking for a pause in so many words.  Dropped silently
-                # until now, which meant the one place a pause was *wanted*
-                # was the one place it did not happen.
-                items.append(("break", item.time))
-            elif isinstance(item, speech.commands.PitchCommand):
-                # How NVDA marks a capital letter: an offset on its own
-                # 0-100 pitch scale, 0 meaning the user's setting again.
-                # Dropped until now, so "capital pitch change percentage"
-                # did nothing whatever it was set to.
-                items.append(("pitch", item.offset))
-            elif isinstance(item, speech.commands.VolumeCommand):
-                # The third of the same shape.  Nothing has asked for this one
-                # yet, but the sibling ROM driver has accepted it since its own
-                # sequence work and this one had quietly fallen behind -- which
-                # is the drift that left the rate command missing at all.
-                items.append(("volume", item.offset))
-            elif isinstance(item, speech.commands.RateCommand):
-                # The same shape as the pitch command, on the rate slider,
-                # and dropped here for the same reason for longer.  NVDA
-                # never sends one itself, so only an add-on or SSML ever
-                # asks -- which is why this was reported from outside
-                # rather than found from inside.
-                items.append(("rate", item.offset))
-        self._queue.put(items)
 
     def cancel(self):
         """Discard what is queued and stop what is sounding.
@@ -850,38 +699,8 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, SynthDriver):
         # its own thread, so this stays off NVDA's main thread as rule 5
         # requires.
         self._abandonHost()
-        pendingDone = None
-        for q in (self._queue, self._audioQueue):
-            while True:
-                try:
-                    item = q.get_nowait()
-                except queue.Empty:
-                    break
-                if (q is self._audioQueue and isinstance(item, tuple)
-                        and item and item[0] == "done"):
-                    pendingDone = item
-        if pendingDone is not None:
-            # Do not throw the completion notice away with the audio.
-            #
-            # NVDA's speech manager resumes on synthDoneSpeaking, and with the
-            # feeder paced this item can sit behind seconds of queued audio --
-            # so a cancel was far more likely to swallow it than it used to be,
-            # and everything queued behind it waited, including the echo of the
-            # character being typed.
-            self._audioQueue.put(pendingDone)
-        # Stop under the player lock when it is free, so the stop cannot land
-        # inside a feed that is starting the stream -- the race that leaves the
-        # next start stalling for a second or more.  Never wait long for it:
-        # this is NVDA's main thread, and rule 4 says the player is stopped
-        # either way.
-        held = self._playerLock.acquire(timeout=0.02)
-        try:
-            self._player.stop()
-        except Exception:
-            pass
-        finally:
-            if held:
-                self._playerLock.release()
+        self._discardQueued()
+        self._silencePlayer()
         # Stopping tears the output stream down, so the next chunk pays to
         # start it again -- which is exactly the wait after an interruption
         # that a user feels most sharply.
@@ -900,56 +719,19 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, SynthDriver):
         # And nothing held for playback is still wanted.
         self._resetMarks()
 
-    def pause(self, switch):
-        try:
-            self._player.pause(switch)
-        except Exception:
-            pass
+    # -- settings ----------------------------------------------------------
 
-    def terminate(self):
-        self._stopped = True
-        # NVDA registered `saveSettings` for this instance, and only this takes
-        # it away before the object itself goes.  Not `super().terminate()`:
-        # that saves first, and when a configuration profile switches
-        # synthesizers the new profile is already the active one, so the old
-        # one's voice settings would be written into it.
-        try:
-            self._unregisterConfigSaveAction()
-        except Exception:
-            log.debugWarning("%s: still registered for the configuration save"
-                             % self.name, exc_info=True)
-        self.cancel()
-        self._queue.put(None)
-        self._audioQueue.put(None)
+    def _incomingText(self, text):
+        # Put back the brackets NVDA's punctuation level took away,
+        # when the user asked for commands -- see text.rebuild_commands.
+        return self._rebuildCommands(text) if self._acceptCommands else text
+
+    def _stopEngine(self):
         with self._procLock:
             proc, self._proc = self._proc, None
             standby, self._standby = self._standby, None
         self._stopHost(proc, graceful=True)
         self._stopHost(standby, graceful=True)
-        try:
-            self._player.close()
-        except Exception:
-            pass
-        self._closeCancelEvent()
-
-    # -- settings ----------------------------------------------------------
-    def _get_inflection(self):
-        return self._inflection
-
-    def _set_inflection(self, value):
-        self._inflection = max(0, min(100, int(value)))
-
-    def _get_rateBoost(self):
-        return self._rateBoost
-
-    def _set_rateBoost(self, value):
-        self._rateBoost = bool(value)
-
-    def _get_volume(self):
-        return self._volume
-
-    def _set_volume(self, value):
-        self._volume = max(0, min(100, int(value)))
 
     def _rebuildCommands(self, text):
         """`[[...]]` again, from whatever NVDA's symbol level made of it.
@@ -969,13 +751,6 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, SynthDriver):
         except Exception:
             pass
         return rebuild_commands(text, left, right)
-
-    def _get_acceptCommands(self):
-        return self._acceptCommands
-
-    def _set_acceptCommands(self, value):
-        self._acceptCommands = bool(value)
-
 
     #: What each choice tells the engine.  `None` means it is told nothing,
     #: which is not the same as being told a number: unanswered is Leopard's
@@ -1171,9 +946,6 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, SynthDriver):
             self._logSettingChange("joinSentences", self._joinSentences, value)
             self._joinSentences = value
 
-    #: How much silence to put where NVDA split the sequence, in milliseconds.
-    PAUSE_MS = {"short": 0, "medium": 60, "long": 150}
-
     #: And how much of the engine's own composed sentence pause to restore
     #: between continuous-reading chunks, on the same setting -- one control,
     #: because a person reaching for "shorter gaps" means all of them, and a
@@ -1182,68 +954,3 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, SynthDriver):
     #: (`SENTENCE_PAUSE_FACTOR`); reported by Tomi, who set Short and could
     #: still hear the full 0.4 s.
     PAUSE_SCALE = {"short": 0.4, "medium": 0.7, "long": 1.0}
-
-    def _get_availablePausemodes(self):
-        from collections import OrderedDict
-        return OrderedDict((
-            ("short", StringParameterInfo("short", _("Short"))),
-            ("medium", StringParameterInfo("medium", _("Medium"))),
-            ("long", StringParameterInfo("long", _("Long"))),
-        ))
-
-    def _get_pauseMode(self):
-        return self._pauseMode
-
-    def _set_pauseMode(self, value):
-        self._pauseMode = value if value in self.PAUSE_MS else "short"
-
-    def _get_pitch(self):
-        return self._pitch
-
-    def _set_pitch(self, value):
-        self._pitch = max(0, min(100, int(value)))
-
-    def _get_rate(self):
-        return self._rate
-
-    def _set_rate(self, value):
-        self._rate = max(0, min(100, int(value)))
-
-    def _getAvailableVoices(self):
-        """The voice list, under the name NVDA's own base class declares.
-
-        **There are two spellings of this and they are not interchangeable.**
-        `_getAvailableVoices` is the extension point -- `SynthDriver` defines
-        it and raises `NotImplementedError` -- while `_get_availableVoices` is
-        a wrapper around it that caches the result.  Overriding only the
-        wrapper works perfectly in NVDA itself, which reads the property, and
-        fails through the 32-bit bridge, whose service calls
-        `self._synth._getAvailableVoices()` directly and so reaches the base
-        class's refusal instead of us.
-
-        Measured on a sign-in screen: the driver loaded, every setting crossed
-        the bridge, the voice read back as "Alex", and then this raised
-        `NotImplementedError` with nothing else wrong.
-        """
-        from collections import OrderedDict
-        return OrderedDict(
-            (bundle, VoiceInfo(bundle, display, "en"))
-            for bundle, display, _engine in self._voices)
-
-    def _get_availableVoices(self):
-        """Kept, and deliberately not left to the base class's cache.
-
-        NVDA's wrapper remembers the first answer for the life of the driver.
-        Nothing here changes the voice list once it is running, so the cache
-        would be harmless -- but this is the accessor NVDA has always called,
-        and leaving it in place means the desktop path is not touched at all
-        by a change made for a screen it never uses.
-        """
-        return self._getAvailableVoices()
-
-    def _get_voice(self):
-        return self._voiceId
-
-    def _set_voice(self, value):
-        if any(v[0] == value for v in self._voices):
-            self._voiceId = value

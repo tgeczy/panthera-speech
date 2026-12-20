@@ -3,8 +3,9 @@
 
 Split out of `pantheradriver.py` unchanged.  This is the whole of the driver's
 relationship with `panthera_host.exe`: the wire format, spawning, the standby
-host, the cancel event, draining stderr, retiring a host an utterance nobody
-will hear still owns, and `_render` -- the one call that turns text into PCM.
+host, draining stderr, retiring a host an utterance nobody will hear still
+owns, and `_render` -- the one call that turns text into PCM.  The cancel event
+is in `basedriver.py`, because Tiger's driver signals its host the same way.
 
 **A plain mixin, deliberately.**  NVDA builds a driver's settings properties
 from `_get_`/`_set_` names found in the class's *own* body, so accessors
@@ -567,67 +568,6 @@ class HostMixin(object):
                         pass
         finally:
             self._retiring = False
-
-    def _makeCancelEvent(self):
-        """A Windows event the host can watch, named so the child can open it.
-
-        Best effort throughout: every failure here costs responsiveness after
-        an interruption and nothing else, so none of it is worth raising over.
-        """
-        try:
-            import ctypes
-            k32 = ctypes.windll.kernel32
-            name = ("Local\\%s-cancel-%d-%d"
-                    % (self.name, os.getpid(), id(self)))
-            # Manual reset off, initial state off: the host consumes the signal
-            # by waiting on it, and the worker clears any stale one before it
-            # sends the next request.
-            h = k32.CreateEventW(None, False, False, name)
-            if h:
-                self._cancelEvent = h
-                self._cancelEventName = name
-        except Exception as e:
-            log.debugWarning("%s: " % self.name + "no cancel event (%s)" % e)
-
-    def _signalCancel(self):
-        """Tell the host to give up on what it is rendering.  Never blocks."""
-        if not self._cancelEvent:
-            return
-        try:
-            import ctypes
-            ctypes.windll.kernel32.SetEvent(self._cancelEvent)
-        except Exception:
-            pass
-
-    def _clearCancel(self):
-        """Drop a stale signal, so a cancel cannot kill the utterance after."""
-        if not self._cancelEvent:
-            return
-        try:
-            import ctypes
-            ctypes.windll.kernel32.ResetEvent(self._cancelEvent)
-        except Exception:
-            pass
-
-    def _closeCancelEvent(self):
-        """Give the event back, once the worker that uses it has finished.
-
-        A worker that will not finish keeps its handle: one left open costs a
-        few bytes, and one closed under it could by then be something else's.
-        """
-        self._worker.join(timeout=1)
-        if self._worker.is_alive():
-            log.debugWarning("%s: the worker did not finish" % self.name)
-            return
-        handle, self._cancelEvent = self._cancelEvent, None
-        if not handle:
-            return
-        try:
-            import ctypes
-            from ctypes import wintypes
-            ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(handle))
-        except Exception:
-            pass
 
     def _watchStderr(self, proc):
         """Put whatever the host complains about into NVDA's log.
