@@ -2,9 +2,12 @@
 
 **Two faults in importing engine data from a zip, both of which 3.4.0 said it
 had fixed and had only narrowed.** A second review found them the same day,
-while the same fixes were being carried to outSPOKEN. Nothing else changes:
-the NVDA add-on, the SAPI installer and the Linux builds are 3.4.0's, attached
-here unchanged so that everything is in one place.
+while the same fixes were being carried to outSPOKEN.
+
+**Only the Android app is attached here, because only the Android app
+changed.** The NVDA add-on, the SAPI installer and the Linux builds are still
+3.4.0, and are on the
+[3.4.0 release](https://github.com/tgeczy/panthera-speech/releases/tag/pantheraspeech/v3.4.0).
 
 ## What was wrong
 
@@ -61,6 +64,7 @@ the phone and off it; the whole has not been run end to end.
 
 **Check for updates** on the app's Setup page offers this release. If you
 use Panthera only on Windows or Linux, there is nothing here for you: 3.4.0
-is still the latest there.
+is still the latest there, and Check for updates in the add-on and the SAPI
+settings window will go on saying so.
 
 No Apple engines or voice data are included. Keep using your extracted data.

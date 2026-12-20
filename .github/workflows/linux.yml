@@ -217,9 +217,12 @@ jobs:
       # tag name, so this works before the tag exists; --clobber makes a
       # re-run a replacement rather than a failure.
       - name: Attach to the release
+        # Not for a release titled "(Android only)": the Linux builds did not
+        # change, and tarballs named for its version beside an APK said they
+        # had (3.4.1, where the safety net attached two within minutes).
         if: >-
           matrix.aac == 'glint' &&
-          (github.event_name == 'release' ||
+          ((github.event_name == 'release' && !contains(github.event.release.name, 'Android only')) ||
            (github.event_name == 'workflow_dispatch' && github.event.inputs.release_tag != ''))
         env:
           GH_TOKEN: ${{ github.token }}
