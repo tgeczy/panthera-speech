@@ -808,6 +808,7 @@ static int host_open(const char *mtpath, const char *sdpath)
     g_res_held = 1;
     init_rune_locale();
     InitializeCriticalSection(&g_p_cs);
+    collect_lock_init();
     g_p_wake = CreateEvent(NULL, FALSE, FALSE, NULL);
     CreateThread(NULL, 0, pacer_thread, NULL, 0, NULL);
 
@@ -983,6 +984,7 @@ int main(int argc, char **argv)
     if(argc>1&&!strcmp(argv[1],"--render"))return cli_render(argc,argv);
 #ifndef TIGER_UC
     if(argc>1&&!strcmp(argv[1],"--audio-timeline-check"))return timeline_check();
+    if(argc>1&&!strcmp(argv[1],"--collect-race-check"))return collect_race_check();
 #endif
 
     /* --serve <MacinTalk> <SpeechDictionary> <VoicesDir> : stay resident and

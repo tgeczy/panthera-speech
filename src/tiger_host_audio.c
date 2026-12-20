@@ -408,6 +408,36 @@ static unsigned         g_p_drops;
  * stop, and it used to be audible. */
 static unsigned         g_stale_slices;
 
+/* **One utterance's audio must not land in the next one's buffer**
+ * (panthera-speech#52).  The pacer decides whether a slice still belongs to
+ * the utterance being collected, and then collects it; a new request empties
+ * the buffer and moves on to the next utterance number.  Those were two
+ * unguarded steps on two threads: a slice judged current a moment before the
+ * request arrived was written a moment after, at the start of the new
+ * utterance's audio -- and the request cleared the cancel flag and emptied
+ * the buffer *before* it moved the number on, which left the door open
+ * longer.  Slices still pacing when an utterance is answered are ordinary
+ * after an interruption; the finish line counts them.
+ *
+ * Judging and collecting are one step under this lock, and so is starting an
+ * utterance's buffer.  Neither calls the engine or waits for anything.
+ * TIGER_COLLECT_NO_LOCK exists only to show --collect-race-check failing
+ * without it. */
+static CRITICAL_SECTION g_collect_cs;
+static volatile LONG    g_collect_cs_made;
+static void collect_lock_init(void)
+{
+    if (!InterlockedExchange(&g_collect_cs_made, 1))
+        InitializeCriticalSection(&g_collect_cs);
+}
+#ifdef TIGER_COLLECT_NO_LOCK
+#define COLLECT_LOCK()
+#define COLLECT_UNLOCK()
+#else
+#define COLLECT_LOCK()   EnterCriticalSection(&g_collect_cs)
+#define COLLECT_UNLOCK() LeaveCriticalSection(&g_collect_cs)
+#endif
+
 /* Queue one slice's completion, waiting for room rather than dropping it.
  *
  * A full queue used to mean a dropped slice, and a dropped slice is a
@@ -605,6 +635,30 @@ static void collect_slice(unsigned char *slice, unsigned epoch)
     }
 }
 
+/* What the pacer does with a slice that has finished "playing": collect it
+ * if it still belongs to the utterance being collected, count it if not. */
+static void pacer_collect(unsigned char *slice, unsigned utt, unsigned epoch)
+{
+    COLLECT_LOCK();
+    if (utt == g_utt && !g_au_cancel)
+        collect_slice(slice, epoch);
+    else
+        g_stale_slices++;
+    COLLECT_UNLOCK();
+}
+
+/* A new utterance's buffer.  The number moves first: from that moment every
+ * slice still in flight for the last one is stale, whatever else is reset
+ * after it -- the cancel flag included, which the caller clears afterwards. */
+static void utterance_audio_reset(void)
+{
+    COLLECT_LOCK();
+    g_utt++; g_stale_slices = 0;
+    g_pcm_n = 0;
+    timeline_reset();
+    COLLECT_UNLOCK();
+}
+
 #ifndef TIGER_UC
 /* Synthetic slices exercise the collector without an engine or voice bank.
  * In particular, two restarts at zero must preserve both pieces of speech;
@@ -641,6 +695,64 @@ static int timeline_check(void)
     if (g_pcm_n != 4 || memcmp(g_pcm, expected, 4 * sizeof(float))) return 2;
     g_pcm_n = 0; timeline_reset();
     puts("PASS audio timeline: consecutive zero-time restarts, silent kick, nonzero one-frame slice, reset origin");
+    return 0;
+}
+
+/* The race itself (panthera-speech#52), with no engine: one thread is the
+ * pacer, handing in slices numbered for whichever utterance was current when
+ * it last looked; this one is the next request arriving, over and over.  Once
+ * a new utterance's buffer has been started, nothing numbered for the one
+ * before may be in it. */
+static volatile LONG     g_race_stop, g_race_done;
+static volatile unsigned g_race_utt;
+static DWORD WINAPI collect_race_thread(LPVOID arg)
+{
+    static float loud[32];
+    union { double align; unsigned char bytes[SLICE_BUFLIST_OFF + sizeof(gptr)]; } slice;
+    unsigned buffers[4], i;
+    (void)arg;
+    for (i = 0; i < 32; i++) loud[i] = 0.5f;
+    memset(&slice, 0, sizeof slice);
+    buffers[0] = 1; buffers[1] = 1; buffers[2] = sizeof loud;
+    buffers[3] = (gptr)(uintptr_t)loud;
+    *(unsigned *)(slice.bytes + SLICE_FRAMES_OFF) = 32;
+    *(gptr *)(slice.bytes + SLICE_BUFLIST_OFF) = (gptr)(uintptr_t)buffers;
+    *(unsigned *)(slice.bytes + SLICE_TSFLAGS_OFF) = kAudioTimeStampSampleTimeValid;
+    while (!g_race_stop) {
+        unsigned utt = g_race_utt;          /* numbered when it was queued */
+        pacer_collect(slice.bytes, utt, 1);
+    }
+    g_race_done = 1;
+    return 0;
+}
+
+static int collect_race_check(void)
+{
+    volatile unsigned *filled = &g_pcm_n;
+    unsigned round, spin, late = 0;
+    collect_lock_init();
+    g_pcm_n = 0; timeline_reset();
+    g_race_utt = g_utt;
+    CreateThread(NULL, 0, collect_race_thread, NULL, 0, NULL);
+    for (round = 0; round < 300000; round++) {
+        g_race_utt = g_utt;                 /* slices of the current utterance */
+        for (spin = 0; spin < 40; spin++) MemoryBarrier();
+        utterance_audio_reset();            /* the next request arrives */
+        for (spin = 0; spin < 40; spin++) {
+            MemoryBarrier();
+            if (*filled) { late++; break; }
+        }
+    }
+    g_race_stop = 1;
+    while (!g_race_done) Sleep(1);
+    g_pcm_n = 0; timeline_reset();
+    if (late) {
+        fprintf(stderr, "FAIL collect race: in %u of %u new utterances, audio "
+                        "numbered for the one before was in the buffer\n",
+                late, round);
+        return 1;
+    }
+    puts("PASS collect race: 300000 new utterances, none holding a slice of the one before");
     return 0;
 }
 #endif
@@ -690,10 +802,7 @@ static DWORD WINAPI pacer_thread(LPVOID arg)
          * written into the buffer the next one is filling.  Complete the slice
          * regardless -- that is the engine's clock, and refusing to tick it is
          * how the channel wedges -- but do not collect what it carries. */
-        if (job.utt == g_utt && !g_au_cancel)
-            collect_slice((unsigned char *)job.slice, job.epoch);
-        else
-            g_stale_slices++;
+        pacer_collect((unsigned char *)job.slice, job.utt, job.epoch);
         *(unsigned *)((unsigned char *)job.slice + SLICE_FLAGS_OFF)
             |= SLICE_FLAG_COMPLETE;
         /* Into engine code, so the stack must be 16-byte aligned at the call --
