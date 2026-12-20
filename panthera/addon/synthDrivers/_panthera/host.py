@@ -609,6 +609,26 @@ class HostMixin(object):
         except Exception:
             pass
 
+    def _closeCancelEvent(self):
+        """Give the event back, once the worker that uses it has finished.
+
+        A worker that will not finish keeps its handle: one left open costs a
+        few bytes, and one closed under it could by then be something else's.
+        """
+        self._worker.join(timeout=1)
+        if self._worker.is_alive():
+            log.debugWarning("%s: the worker did not finish" % self.name)
+            return
+        handle, self._cancelEvent = self._cancelEvent, None
+        if not handle:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(handle))
+        except Exception:
+            pass
+
     def _watchStderr(self, proc):
         """Put whatever the host complains about into NVDA's log.
 

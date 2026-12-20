@@ -684,6 +684,26 @@ class SynthDriver(SynthDriver):
         except Exception:
             pass
 
+    def _closeCancelEvent(self):
+        """Give the event back, once the worker that uses it has finished.
+
+        A worker that will not finish keeps its handle: one left open costs a
+        few bytes, and one closed under it could by then be something else's.
+        """
+        self._worker.join(timeout=1)
+        if self._worker.is_alive():
+            log.debugWarning("%s: the worker did not finish" % self.name)
+            return
+        handle, self._cancelEvent = self._cancelEvent, None
+        if not handle:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            ctypes.WinDLL("kernel32").CloseHandle(wintypes.HANDLE(handle))
+        except Exception:
+            pass
+
     def _watchStderr(self, proc):
         """Put whatever the host complains about into NVDA's log.
 
@@ -1312,6 +1332,16 @@ class SynthDriver(SynthDriver):
 
     def terminate(self):
         self._stopped = True
+        # NVDA registered `saveSettings` for this instance, and only this takes
+        # it away before the object itself goes.  Not `super().terminate()`:
+        # that saves first, and when a configuration profile switches
+        # synthesizers the new profile is already the active one, so the old
+        # one's voice settings would be written into it.
+        try:
+            self._unregisterConfigSaveAction()
+        except Exception:
+            log.debugWarning("%s: still registered for the configuration save"
+                             % self.name, exc_info=True)
         self.cancel()
         self._queue.put(None)
         self._audioQueue.put(None)
@@ -1330,6 +1360,7 @@ class SynthDriver(SynthDriver):
             self._player.close()
         except Exception:
             pass
+        self._closeCancelEvent()
 
     # -- settings ----------------------------------------------------------
     def _get_inflection(self):

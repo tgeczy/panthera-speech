@@ -187,7 +187,8 @@ class SynthDriver(SynthDriver):
         raise RuntimeError("no Mac OS X speech data is installed yet")
 
     def terminate(self):
-        pass
+        # NVDA registered this one for the configuration save as well.
+        self._unregisterConfigSaveAction()
 
     def speak(self, speechSequence):
         pass
