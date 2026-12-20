@@ -1164,3 +1164,45 @@ def test_a_host_that_dies_mid_utterance_does_not_turn_streaming_off(driver):
     assert driver._render(long, driver._wpm(), driver._get_voice(),
                           sink=lambda c: chunks.append(c) or True) == b""
     assert len(chunks) > 1
+
+
+def test_returning_volume_to_full_survives_a_cancel(driver):
+    """panthera-speech#50, measured and not found: the way back to full volume
+    is a `[[volm 1.000]]` in front of ONE utterance, and the worry was a
+    cancel stopping the channel before the engine read it, leaving the voice
+    quiet with the slider at 100.  The engine reads the prefix before it can
+    be stopped: cancelled 0.15, 1, 5 and 20 ms after the request, five times
+    each, the next utterance was at full level every time.  This holds that."""
+    import array
+
+    def rms(pcm):
+        a = array.array("h", pcm)
+        return (sum(v * v for v in a) / max(1, len(a))) ** 0.5
+
+    def say(text, cancelAfter=None):
+        proc = driver._host()
+        flush = proc.stdin.flush
+
+        def flushed():
+            flush()
+            if cancelAfter is not None:
+                end = time.perf_counter() + cancelAfter
+                while time.perf_counter() < end:
+                    pass
+                driver._signalCancel()
+        proc.stdin.flush = flushed
+        got = []
+        try:
+            driver._render(text, 180, "Fred",
+                           sink=lambda c: got.append(bytes(c)) or True)
+        finally:
+            proc.stdin.flush = flush
+        return b"".join(got)
+
+    line = "The quick brown fox jumps over the lazy dog."
+    full = rms(say(line))
+    driver._volume = 40
+    assert rms(say(line)) < full * 0.6
+    driver._volume = 100
+    say(line * 6, cancelAfter=0.00015)  # carries the way back, and is cancelled
+    assert rms(say(line)) > full * 0.95
