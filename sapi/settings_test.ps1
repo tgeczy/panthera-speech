@@ -15,7 +15,7 @@ foreach ($assignment in ($ast.EndBlock.Statements | Where-Object {
 if (!$SettingNames) { throw 'Setting names missing' }
 # The file reader and writer and the elevated mirror stand above the form so
 # the elevated trips can call them; pulled in by name.
-$helpers = 'Read-SettingsFile','Write-SettingsFile','Set-TableValue','Set-SettingsFileValue',
+$helpers = 'Read-SettingsLines','Read-SettingsFile','Write-SettingsFile','Set-TableValue','Set-SettingsFileValue',
            'Get-SettingsFileValue','Set-MachineSettings',
            'ConvertTo-Argument','Format-ElevatedArguments','Invoke-Elevated','Get-ComServers','Invoke-Regsvr32','Test-Arm64'
 foreach ($fn in $ast.FindAll({ $args[0] -is [Management.Automation.Language.FunctionDefinitionAst] },$false)) {
@@ -70,6 +70,28 @@ try {
     Check ((Lines $again) -contains 'Phrasing = "a \"quoted\" \\ word"' -and (Lines $again) -contains 'AcceptCommands = 1') 'writing quotes words, escapes them, and writes numbers as numbers'
     $back = Read-SettingsFile $again
     Check (@($back).Count -eq 6 -and $back[0].Value -eq $table[0].Value -and $back[5].Value -eq $table[5].Value) 'a written file reads back as it was'
+
+    # A save while something else has the file open (panthera-speech#58;
+    # ssi263-speech#39, the same class).  A read that failed was taken for an
+    # empty file, so the save wrote back only the one setting it was making:
+    # every other setting was gone.  A program holding the file open for
+    # writing while sharing it is enough -- an editor, a sync or backup tool
+    # -- because the plain read refuses to share with a writer and the
+    # replace does not mind one.  The read now shares with anyone, and a file
+    # that is there and still cannot be read is left alone.
+    $held = Join-Path $testDir 'held.toml'
+    Set-Content -LiteralPath $held -Encoding UTF8 -Value @('Phrasing = "fewer"','Inflection = 70','RateBoost = 1')
+    $other = [IO.File]::Open($held,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,([IO.FileShare]'ReadWrite,Delete'))
+    try { $saved = Set-SettingsFileValue $held Inflection 20 } finally { $other.Dispose() }
+    Check ($saved -and (Lines $held) -contains 'Phrasing = "fewer"' -and (Lines $held) -contains 'RateBoost = 1' -and
+           (Lines $held) -contains 'Inflection = 20') 'a save while another program has the file open keeps every other setting'
+    $other = [IO.File]::Open($held,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    try { $saved = Set-SettingsFileValue $held Inflection 30; $unread = Read-SettingsFile $held } finally { $other.Dispose() }
+    Check (!$saved -and $null -eq $unread -and (Lines $held) -notcontains 'Inflection = 30' -and (Lines $held) -contains 'Phrasing = "fewer"' -and
+           (Lines $held) -contains 'Inflection = 20') 'a file that cannot be read at all is left as it was, and the save says so'
+    $absent = Read-SettingsFile (Join-Path $testDir 'no such file.toml')
+    Check ($null -ne $absent -and @($absent).Count -eq 0 -and
+           (Set-SettingsFileValue (Join-Path $testDir 'new\made.toml') RateBoost 1)) 'a file that is not there is still an empty one, and can be made'
 
     # The elevated command line (panthera-speech#35).  A drive root is what a
     # folder picker returns for E:, and "E:\" escaped its own closing quote:

@@ -121,14 +121,45 @@ function Get-SettingsFilePath([string]$override, [string]$base) {
 $userSettingsFile = Get-SettingsFilePath $env:PANTHERA_SAPI_SETTINGS_USER $env:APPDATA
 $machineSettingsFile = Get-SettingsFilePath $env:PANTHERA_SAPI_SETTINGS_MACHINE $(if ($env:ProgramData) { $env:ProgramData } else { $env:ALLUSERSPROFILE })
 
+# The lines of one file, or $null when it is there and cannot be read.
+#
+# **Shared with anyone, and tried more than once** (panthera-speech#58).  The
+# plain read refuses a file some other program has open for writing, however
+# freely that program shares it -- an editor, a sync or backup tool -- and a
+# failed read used to count as an empty file: the next save then wrote back
+# the one setting it was changing and nothing else.  The replace that follows
+# a read does not mind such a program at all, so the loss was certain, not a
+# matter of timing.  Asking to share with readers, writers and a rename is
+# what lets the read through; a file that still cannot be read answers $null,
+# and nothing is written over it.
+function Read-SettingsLines([string]$path) {
+    for ($try = 0; $try -lt 4; $try++) {
+        if ($try) { Start-Sleep -Milliseconds 40 }
+        $stream = $null
+        try {
+            $stream = New-Object IO.FileStream($path,[IO.FileMode]::Open,[IO.FileAccess]::Read,
+                                               ([IO.FileShare]'ReadWrite,Delete'))
+            $reader = New-Object IO.StreamReader($stream,[Text.Encoding]::UTF8)
+            $lines = New-Object Collections.ArrayList
+            while ($null -ne ($line = $reader.ReadLine())) { [void]$lines.Add($line) }
+            return ,$lines
+        } catch [IO.FileNotFoundException] { return ,(New-Object Collections.ArrayList)
+        } catch [IO.DirectoryNotFoundException] { return ,(New-Object Collections.ArrayList)
+        } catch { } finally { if ($stream) { $stream.Dispose() } }
+    }
+    return $null
+}
 # One file as a list of @{Name;Value} in the file's own order, a Value being
 # [int] or [string].  A line that does not parse is left out, which is the
 # DLL's rule too: a hand edit that breaks one line cannot take a setting
 # with it.  `true`/`false` read as 1/0 as a courtesy; nothing here writes them.
+# $null, and not an empty list, for a file that is there and cannot be read:
+# whoever means to write it back must not.
 function Read-SettingsFile([string]$path) {
     $table = New-Object Collections.ArrayList
     if (!$path -or !(Test-Path -LiteralPath $path)) { return ,$table }
-    try { $lines = [IO.File]::ReadAllLines($path,[Text.Encoding]::UTF8) } catch { return ,$table }
+    $lines = Read-SettingsLines $path
+    if ($null -eq $lines) { return $null }
     foreach ($raw in $lines) {
         $line = $raw.Trim()
         if (!$line -or $line[0] -eq '#') { continue }
@@ -204,7 +235,9 @@ function Set-TableValue($table, [string]$name, $value) {
 # One key in one file, everything else in it left as it was.
 function Set-SettingsFileValue([string]$path, [string]$name, $value) {
     if (!$path) { return $false }
-    return (Write-SettingsFile $path (Set-TableValue (Read-SettingsFile $path) $name $value))
+    $table = Read-SettingsFile $path
+    if ($null -eq $table) { return $false }          # unreadable: see Read-SettingsLines
+    return (Write-SettingsFile $path (Set-TableValue $table $name $value))
 }
 # The last line naming $name in $path when it is of $kind ('DWord' or
 # 'String', or $null for either), else $null -- the DLL's typed lookup.
@@ -244,6 +277,7 @@ function Grant-SettingsFolder {
 function Set-MachineSettings([string]$pairs) {
     if (!$machineSettingsFile) { return }
     $table = Read-SettingsFile $machineSettingsFile
+    if ($null -eq $table) { return }                 # unreadable: see Read-SettingsLines
     $present = @{}; foreach ($entry in $table) { $present[$entry.Name] = $true }
     foreach ($view in 'Registry64','Registry32') {
         try {
@@ -951,6 +985,7 @@ function Move-SettingsOutOfRegistry {
     try {
         $held = @($key.GetValueNames())
         $table = Read-SettingsFile $userSettingsFile
+        if ($null -eq $table) { return }             # unreadable: the registry keeps them for next time
         $present = @{}; foreach ($entry in $table) { $present[$entry.Name] = $true }
         $moved = @()
         foreach ($name in $SettingNames) {
