@@ -1173,6 +1173,13 @@ int main(int argc, char **argv)
         servedir = argv[4];
         argv++; argc--;                  /* shift so the paths line up */
         host_quiet();
+#ifndef _WIN32
+        /* Before anything is loaded; see cancel_signal_install. */
+        if (cancel_signal_install() != 0) {
+            perror("tiger_host: installing cancellation signal");
+            return 1;
+        }
+#endif
     }
     voicedir = (argc > 3) ? argv[3] : NULL;
     if (argc > 4 && !servedir) {

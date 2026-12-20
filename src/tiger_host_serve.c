@@ -139,6 +139,12 @@ static FILE *g_in, *g_out;
  * so it must never block, and SetEvent cannot.  The name comes in on the
  * environment when the host is started. */
 static HANDLE g_cancel_ev;
+/* Where output goes to be discarded, by this platform's name for it. */
+#ifdef _WIN32
+#define TIGER_NULL_DEVICE "NUL"
+#else
+#define TIGER_NULL_DEVICE "/dev/null"
+#endif
 #ifndef _WIN32
 #include <signal.h>
 static volatile sig_atomic_t g_cancel_signal;
@@ -153,6 +159,24 @@ static void cancel_signal(int sig)
 {
     (void)sig;
     __atomic_store_n(&g_cancel_signal, 1, __ATOMIC_RELAXED);
+}
+/* Take SIGUSR1 over.  **Before the engine loads, not after**
+ * (panthera-speech#45): until this runs the signal's default action applies,
+ * and that ends the process.  It ran at the top of serve(), behind the images
+ * and the dictionary, so a client that cancelled while the host was starting
+ * had no host left -- measured on Linux, every signal in Tiger's first
+ * millisecond and in Leopard's first five.  main() calls this as soon as it
+ * sees --serve; what is left is the moment before main() runs at all, which
+ * only the client can cover: start the host with SIGUSR1 ignored, or wait for
+ * the readiness handshake. */
+static int cancel_signal_install(void)
+{
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    action.sa_handler = cancel_signal;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;
+    return sigaction(SIGUSR1, &action, NULL);
 }
 #endif
 /* Whether an interrupted channel is reset with soReset.
@@ -426,8 +450,14 @@ static int serve(image *mt, void *chan, const char *voicesdir)
      * is rebound to stderr -- which serve mode already points somewhere
      * harmless -- so a stray print can never again reach the stream.  A
      * client whose stderr is nothing at all (a GUI application's often is)
-     * gets NUL instead.  The complaints themselves now say stderr, where
-     * complaints belong; this is armor for the next one. */
+     * gets the null device instead.  The complaints themselves now say
+     * stderr, where complaints belong; this is armor for the next one.
+     *
+     * `_dup2` answers 0 on Windows and the new descriptor everywhere else, so
+     * only a negative answer is a failure.  Tested against 0, every Linux
+     * start took the fallback, and the fallback's name was Windows' too: an
+     * empty file called NUL appeared wherever the client happened to be
+     * running (panthera-speech#46). */
     if (g_out == stdout) {
         int fd = _dup(_fileno(stdout));
         if (fd != -1) {
@@ -437,23 +467,18 @@ static int serve(image *mt, void *chan, const char *voicesdir)
                 g_out = pipe;
                 fflush(stdout);
                 if (_get_osfhandle(_fileno(stderr)) == -1 ||
-                    _dup2(_fileno(stderr), _fileno(stdout)) != 0)
-                    freopen("NUL", "wb", stdout);
+                    _dup2(_fileno(stderr), _fileno(stdout)) < 0)
+                    freopen(TIGER_NULL_DEVICE, "wb", stdout);
             }
         }
     }
 
 #ifndef _WIN32
-    {
-        struct sigaction action;
-        memset(&action, 0, sizeof(action));
-        action.sa_handler = cancel_signal;
-        sigemptyset(&action.sa_mask);
-        action.sa_flags = SA_RESTART;
-        if (sigaction(SIGUSR1, &action, NULL) != 0) {
-            perror("tiger_host: installing cancellation signal");
-            return 1;
-        }
+    /* Again here, for the callers that reach serve() without main()'s
+     * --serve: the one-shot renderer and the library. */
+    if (cancel_signal_install() != 0) {
+        perror("tiger_host: installing cancellation signal");
+        return 1;
     }
 #endif
     /* A client can wait for TRDY before writing the first request.

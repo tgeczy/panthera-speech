@@ -11,15 +11,19 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import time
 
-host, tree = sys.argv[1], Path(sys.argv[2])
+host, tree = os.path.abspath(sys.argv[1]), Path(sys.argv[2]).resolve()
+# An empty working directory of the host's own, which has to stay empty: serve
+# mode once left a file named NUL wherever it was started (panthera-speech#46).
+cwd = tempfile.mkdtemp()
 voice = sys.argv[3] if len(sys.argv) > 3 else "Fred"
 env = dict(os.environ, TIGER_READY_HANDSHAKE="1")
 proc = subprocess.Popen([host, "--serve",
     str(tree / "Speech/Synthesizers/MacinTalk.SpeechSynthesizer/Contents/MacOS/MacinTalk"),
     str(tree / "SpeechDictionary.framework/Versions/A/SpeechDictionary"),
-    str(tree / "Speech/Voices")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+    str(tree / "Speech/Voices")], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, cwd=cwd)
 
 def exact(n):
     data = b""
@@ -67,6 +71,7 @@ try:
     after,_=render()
     assert after==full, "PCM changed after cancellation"
     assert proc.poll() is None
+    assert not os.listdir(cwd), "the host left %s in its working directory" % os.listdir(cwd)
     print(json.dumps(dict(voice=voice, frames=len(full)//2,
         sha256=hashlib.sha256(full).hexdigest(), cancel_ms=round(cancel_ms,1),
         persistent_recovery=True, volume=True)))
@@ -76,3 +81,5 @@ finally:
     try: proc.wait(timeout=5)
     except subprocess.TimeoutExpired:
         proc.kill();proc.wait()
+    for name in os.listdir(cwd): os.remove(os.path.join(cwd, name))
+    os.rmdir(cwd)

@@ -174,7 +174,8 @@ Start `tiger_host --serve ENGINE DICTIONARY VOICES`, passing paths to the
 extracted MacinTalk executable, SpeechDictionary framework executable, and
 voice directory. Clients use the existing TGR3/TGR4 protocol documented in
 `src/tiger_host_serve.c`; `tools/native_stream_check.py` provides a runnable
-streaming example with user-supplied data. An integration owns its settings
+streaming example with user-supplied data. The tools named in this file are in
+`sources/panthera.tar.gz`. An integration owns its settings
 and chooses the host executable; installing this host does not register or
 replace a system speech module.
 
@@ -193,6 +194,15 @@ requests. Without that variable, the existing pipe protocol is unchanged.
 On POSIX, `SIGUSR1` requests cancellation; the host drains/terminates the
 current streamed response so the next request stays aligned. The signal
 handler only sets a flag; the synthesis thread stops the engine.
+
+The host takes `SIGUSR1` over as soon as it sees `--serve`, before it loads the
+engine, and a signal that arrives before a request has been read is not held
+against that request. Only in the instant before the host's own code runs does
+the signal still have its default action, which ends the process. A client
+that may cancel that early can start the host with `SIGUSR1` ignored, which
+lasts until the host installs its handler, or wait for `TRDY`.
+`tools/native_start_signal_check.py HOST TREE [VOICE]` signals across start-up
+and then asks for speech.
 
 Native i686 streaming has been checked with Tiger and Leopard, including
 volume commands, repeated utterances, cancellation and recovery. The x86_64

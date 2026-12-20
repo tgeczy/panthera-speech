@@ -170,7 +170,22 @@ jobs:
           mkdir -p "$out/licenses" "$out/sources"
           git archive --format=tar.gz -o "$PWD/$out/sources/panthera.tar.gz" HEAD \
             src build_linux.sh LICENSE licenses docs/linux-native.md tools/native_library_check.c tools/native_divide_check.c tools/gcd_sources_check.c tools/aac_experiment \
-            tools/build_linux_box64.py tools/translation_experiment
+            tools/build_linux_box64.py tools/translation_experiment \
+            tools/native_stream_check.py tools/native_start_signal_check.py tools/native_cli_check.py tools/native_cli_args_check.py \
+            tools/volume_oracle.py panthera/addon/synthDrivers/_panthera/constants.py \
+            panthera/addon/synthDrivers/snowleopardspeech.py panthera/addon/synthDrivers/lionspeech.py
+          # The README must not send a reader to a tool the archive lacks
+          # (panthera-speech#47: 3.3.3's named four that were not in it).
+          # Every tools/ path it mentions, and what volume_oracle.py reads.
+          tar -tzf "$out/sources/panthera.tar.gz" > /tmp/shipped.txt
+          missing=0
+          for name in $(grep -o 'tools/[A-Za-z0-9_./-]*[A-Za-z0-9_]' docs/linux-native.md | sort -u); do
+            grep -q "^$name\(/\|\$\)" /tmp/shipped.txt || { echo "README names $name, which the source archive lacks"; missing=1; }
+          done
+          [ "$missing" = 0 ]
+          mkdir /tmp/shipped && tar -xzf "$out/sources/panthera.tar.gz" -C /tmp/shipped
+          python3 /tmp/shipped/tools/volume_oracle.py "$out/tiger_host"
+          python3 /tmp/shipped/tools/native_cli_args_check.py "$out/tiger_host"
           if [ "${{ matrix.aac }}" = "glint" ]; then
             pin="$(python3 -c 'import sys; sys.path.insert(0,"tools/aac_experiment"); import glint; print(glint.PIN)')"
             git -C build/dependencies/glint-source archive --format=tar.gz \
