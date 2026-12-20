@@ -268,13 +268,13 @@ object ZipImportCheck {
             val plan = ZipImport.inspect(ZipImport.source(allZip))
             var progressCalls = 0
             try {
-                ZipImport.extract(ZipImport.source(allZip), plan, root, { _, _ -> progressCalls++ }) { true }
+                ZipImport.extract(ZipImport.source(allZip), plan, root, { _, _ -> progressCalls++ }, { true })
                 error("a cancelled import finished")
             } catch (e: ZipImport.Cancelled) { /* as it should */ }
             check(stale.isFile && root.listFiles()!!.none { it.name.endsWith(".importing") }) { "cancel left a mess" }
 
             var last = 0L to 0L
-            val gens = ZipImport.extract(ZipImport.source(allZip), plan, root, { d, t -> last = d to t }) { false }
+            val gens = ZipImport.extract(ZipImport.source(allZip), plan, root, { d, t -> last = d to t }, { false })
             check(gens == listOf("tiger", "leopard", "snowleopard", "lion")) { gens.toString() }
             check(last.first == allZip.length() && last.second == allZip.length()) { "progress ended at $last" }
             check(!stale.exists()) { "the stale Lion survived" }
@@ -291,7 +291,7 @@ object ZipImportCheck {
             val nestedPlan = ZipImport.inspect(ZipImport.source(nestedZip))
             check(nestedPlan.refusal == null && nestedPlan.gens.toSet() == setOf("leopard", "lion")) { describe(nestedPlan) }
             val root2 = File(dir, "root2")
-            ZipImport.extract(ZipImport.source(nestedZip), nestedPlan, root2, { _, _ -> }) { false }
+            ZipImport.extract(ZipImport.source(nestedZip), nestedPlan, root2, { _, _ -> }, { false })
             check(File(root2, "lion/$MT").isFile && File(root2, "leopard/$MT").isFile)
             check(!File(root2, "leopard/lion").exists()) { "lion's files leaked into leopard" }
             cases++

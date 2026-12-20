@@ -557,9 +557,18 @@ object ZipImport {
      * replacing what is there only once the whole zip has been written.
      * `progress(done, total)` is called as bytes of the zip go by; `total` is
      * -1 when the source would not say its size. `cancelled()` is polled
-     * between writes. Returns the generations now in place. */
+     * between writes. Returns the generations now in place.
+     *
+     * `retire(generation)` is called just before a generation's folder is
+     * replaced, with the old one still whole (panthera-speech#41).  That
+     * generation's worker has the old engine and its voice banks mapped, in a
+     * process of its own, and nothing told it: after an import of another
+     * build the old binary went on speaking with the new voice files until the
+     * worker happened to be retired for some other reason.  Removal has always
+     * retired the worker first; the comment there said an import did too. */
     fun extract(source: Source, plan: Plan, root: File,
-                progress: (Long, Long) -> Unit, cancelled: () -> Boolean): List<String> {
+                progress: (Long, Long) -> Unit, cancelled: () -> Boolean,
+                retire: (String) -> Unit = {}): List<String> {
         check(plan.refusal == null && plan.found.isNotEmpty()) { "nothing to import" }
         // The longest prefix wins, so a zip with an engine at its top and
         // another under lion/ sends lion/'s files to lion.
@@ -598,6 +607,7 @@ object ZipImport {
                 val gen = found.gen!!
                 if (!File(dir, MACINTALK).isFile) throw IOException("the import of $gen is incomplete")
                 val live = File(root, gen)
+                retire(gen)
                 if (live.exists()) live.deleteRecursively()
                 if (!dir.renameTo(live)) throw IOException("could not move $gen into place")
                 done.add(gen)

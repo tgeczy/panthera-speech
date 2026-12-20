@@ -146,6 +146,25 @@ class ZipImportTest {
         read(0, 4096, ByteArray(0)).let { assertArrayEquals(ByteArray(0), it.bytes); assertEquals(0, it.read) }
     }
 
+    /** panthera-speech#41: a generation's worker process has the old engine
+     * mapped, and an import replaced the folder under it without a word.  The
+     * import now says which generation it is about to replace, once, while
+     * the old folder is still whole and the new one is not yet in its place. */
+    @Test fun aGenerationIsAnnouncedForRetirementJustBeforeItsFolderIsReplaced() {
+        val file = archive(engine("lion/"))
+        for (source in sources(file)) {
+            val root = temp.newFolder()
+            val old = File(root, "lion/old-engine").apply { parentFile!!.mkdirs(); writeText("old") }
+            val seen = ArrayList<String>()
+            ZipImport.extract(source, ZipImport.inspect(source), root, { _, _ -> }, { false }) { gen ->
+                seen.add("$gen old=${old.exists()} new=${File(root, "lion/" + ZipImport.MACINTALK).exists()}")
+            }
+            assertEquals(listOf("lion old=true new=false"), seen)
+            assertFalse(old.exists())
+            assertTrue(File(root, "lion/" + ZipImport.MACINTALK).isFile)
+        }
+    }
+
     @Test fun aSingleEngineAtTheRootStillImports() {
         val file = archive(engine(""))
         for (source in sources(file)) {

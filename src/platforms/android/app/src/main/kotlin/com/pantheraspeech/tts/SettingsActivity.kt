@@ -436,7 +436,13 @@ class SettingsActivity : Activity() {
                     // or every 4 MB when the size is unknown, is not.
                     val step = if (t > 0) d * 500 / t else d shr 22
                     if (step != lastStep) { lastStep = step; listener?.invoke(this) }
-                }) { cancelled }
+                }, { cancelled }) { gen ->
+                    // Best effort, as removal's is: a generation never spoken
+                    // has no worker, and one that will not stop is no reason
+                    // to refuse an import that is already on disk.
+                    try { PantheraWorkers.restart(gen) }
+                    catch (e: Throwable) { Log.w("Panthera", "worker for $gen did not retire", e) }
+                }
             }
             listener?.invoke(this)
         }.start()
