@@ -94,3 +94,32 @@ def test_a_cancel_from_before_the_request_still_does_not_reach_it(driver):
     finally:
         d._clearCancel = clear
     assert sum(got) // 2 == whole
+
+
+def test_a_cancel_just_before_the_request_is_written_stops_it_being_sent(driver):
+    """The driver's half of the same loss, found in review.  Before it writes
+    a request the worker clears the cancel event, so that a cancel from
+    earlier cannot stop this utterance -- and a cancel that came after the
+    worker last looked, while it prepared the text or started a host, was
+    cleared with it: the request went out, and the host rendered the whole of
+    an utterance the user had already left.  The worker now looks once more
+    after the clear, and a cancelled utterance is not sent at all."""
+    d, voice = driver
+    whole = _render(d, voice, None)
+    clear = d._clearCancel
+
+    def clearing():
+        d.cancel()                      # the key press lands here
+        clear()
+    d._clearCancel = clearing
+    d._takenFor = d._cancelCount()      # as the worker notes for its item
+    got = []
+    try:
+        d._render(TEXT, 180, voice, sink=lambda c: got.append(len(c)) or True)
+    finally:
+        d._clearCancel = clear
+        d._takenFor = None
+    assert not got, "the cancelled utterance was rendered: %d of %d frames" % (
+        sum(got) // 2, whole)
+    # And nothing is left half done: the next request is answered in full.
+    assert _render(d, voice, None) == whole

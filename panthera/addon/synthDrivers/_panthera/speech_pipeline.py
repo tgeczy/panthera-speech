@@ -125,7 +125,7 @@ class SpeechPipelineMixin(MarkerPipelineMixin):
                 break
             #: The count as the item left the queue, not as it stands now:
             #: a cancel can land between those two (panthera-speech#51).
-            epoch = self._queue.taken
+            epoch = self._takenFor = self._queue.taken
             pending = []
             trailing = []
             #: Every index this utterance owes NVDA, in order, and the ones
@@ -162,6 +162,7 @@ class SpeechPipelineMixin(MarkerPipelineMixin):
             # a shared boolean here made the replacement wait JOIN_WAIT,
             # even though cancel() had just cleared that boolean.
             self._lastSpeechEpoch = epoch
+            self._takenFor = None
             self._audioQueue.put(("done", None, None))
 
     def _runOne(self, item, epoch, pending, trailing):

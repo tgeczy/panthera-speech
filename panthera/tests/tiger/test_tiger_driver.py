@@ -1206,3 +1206,25 @@ def test_returning_volume_to_full_survives_a_cancel(driver):
     driver._volume = 100
     say(line * 6, cancelAfter=0.00015)  # carries the way back, and is cancelled
     assert rms(say(line)) > full * 0.95
+
+
+def test_a_host_that_dies_before_its_first_audio_is_asked_again(driver, monkeypatch):
+    """The other half of #32, found in review of its fix.  An utterance whose
+    host died after answering used to be said again only because that death
+    turned streaming off; with streaming left on, it was dropped.  It is said
+    again, once, on a fresh host, whenever nothing of it was heard."""
+    from synthDrivers import tigerspeech
+    _warm(driver)
+    real = tigerspeech._readExactly
+    calls = {"n": 0}
+
+    def dying(stream, n):
+        calls["n"] += 1
+        if calls["n"] == 2:             # the header has been read; then nothing
+            driver._proc.kill()
+            raise IOError("engine closed the pipe")
+        return real(stream, n)
+    monkeypatch.setattr(tigerspeech, "_readExactly", dying)
+    _feeds, spoken = _speakAndWait(driver, ["can you still hear me"])
+    assert spoken > 0, "an utterance whose host died unheard was dropped"
+    assert driver._streaming

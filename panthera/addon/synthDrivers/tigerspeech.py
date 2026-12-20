@@ -642,6 +642,18 @@ class SynthDriver(MacSpeechDriver):
             # A cancel that arrived while nothing was rendering must not be
             # waiting here to kill the utterance that follows it.
             self._clearCancel()
+            # ... and one that arrived since the worker last looked must not
+            # be cleared with it.  The worker checks the count before it
+            # prepares the text and starts a host, which can take tens of
+            # milliseconds; a cancel in that time set the event, and the line
+            # above would unset it and send the request anyway -- the whole
+            # of a cancelled utterance rendered for nobody.  `cancel()` counts
+            # before it signals, so one look at the count after the clear
+            # settles it: counted already, and the utterance is not sent;
+            # counted later, and its signal comes after the clear.
+            if (self._takenFor is not None
+                    and self._cancelCount() != self._takenFor):
+                return b""
             streaming = sink is not None and self._streaming
             req = REQ_MAGIC_STREAM if streaming else REQ_MAGIC
             proc.stdin.write(struct.pack("<IiiIII", req, wpm, pitch,
@@ -741,7 +753,7 @@ class SynthDriver(MacSpeechDriver):
                 break
             #: The count as the item left the queue, not as it stands now:
             #: a cancel can land between those two (panthera-speech#51).
-            mark = self._queue.taken
+            mark = self._takenFor = self._queue.taken
             wpm, voice = self._wpm(), self._voiceId
             #: What NVDA has asked us to add to the user's pitch for the text
             #: that follows -- how "capital pitch change percentage" is
@@ -808,6 +820,7 @@ class SynthDriver(MacSpeechDriver):
             for index in pending:               # nothing left to speak
                 self._audioQueue.put(("index", index, None))
             del pending[:]
+            self._takenFor = None
             self._audioQueue.put(("done", None, None))
 
     def _flush(self, run, wpm, voice, adj=0, pending=None, vol=0, mark=None):
@@ -877,11 +890,15 @@ class SynthDriver(MacSpeechDriver):
 
         pcm = self._render(text, wpm, voice, self._pitchOffset(adj),
                            sink=sink, volume=vol)
-        if (pcm is None and not fed and not self._streaming
+        if (pcm is None and not fed
                 and not self._stopped and self._cancels == mark):
-            # That failure was the host refusing to stream, and it has just
-            # been turned off.  Say this utterance the old way rather than
-            # losing it -- it could be the one telling the user what happened.
+            # Nothing of it was heard, and it is still wanted: say it again,
+            # once, rather than lose it -- it could be the one telling the
+            # user what happened.  Either the host refused to stream, and
+            # streaming has just been turned off, so this goes the old way; or
+            # a host that had answered died before its first audio, and this
+            # goes to a new one.  The second used to be said again only
+            # because it, too, turned streaming off (panthera-speech#32).
             pcm = self._render(text, wpm, voice, self._pitchOffset(adj),
                                sink=sink, volume=vol)
         # Timing, at DEBUG, because "it lags on long text" is the report this

@@ -128,6 +128,11 @@ class MacSpeechDriver(SynthDriver):
                          speech.commands.VolumeCommand}
     supportedNotifications = {synthIndexReached, synthDoneSpeaking}
 
+    #: The cancel count of the item the worker has in hand, as `WorkQueue`
+    #: noted it, or None when the worker holds nothing -- which is also what a
+    #: caller outside the worker sees, and means "do not ask".
+    _takenFor = None
+
     # -- plumbing ----------------------------------------------------------
     def _makePlayer(self):
         """Build a WavePlayer across NVDA config generations.

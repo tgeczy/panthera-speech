@@ -641,7 +641,10 @@ class HostMixin(object):
         longest wait of all.
         """
         marked = markerSink is not None
-        renderEpoch = getattr(self, "_epoch", None)
+        #: Whose render this is: the count the worker noted as it took the
+        #: item, not the count as it stands by now.
+        renderEpoch = (self._takenFor if self._takenFor is not None
+                       else getattr(self, "_epoch", None))
         markerIds = tuple(markerIds)
         if marked and (sink is None or not self._streaming or not self._markerStreaming):
             return None
@@ -815,6 +818,18 @@ class HostMixin(object):
             # A cancel that arrived while nothing was rendering must not be
             # waiting here to kill the utterance that follows it.
             self._clearCancel()
+            # ... and one that arrived since the worker last looked must not
+            # be cleared with it.  The worker checks the count before it
+            # prepares the text and starts a host, which can take tens of
+            # milliseconds; a cancel in that time set the event, and the line
+            # above would unset it and send the request anyway -- the whole
+            # of a cancelled utterance rendered for nobody.  `cancel()` counts
+            # before it signals, so one look at the count after the clear
+            # settles it: counted already, and the utterance is not sent;
+            # counted later, and its signal comes after the clear.
+            if (self._takenFor is not None
+                    and self._cancelCount() != self._takenFor):
+                return b""
             streaming = sink is not None and self._streaming
             req = REQ_MAGIC_MARKERS if marked else (REQ_MAGIC_STREAM if streaming else REQ_MAGIC)
             # From here until the response ends, this is what cancel() may

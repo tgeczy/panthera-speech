@@ -689,9 +689,10 @@ class PantheraDriver(HostMixin, SpeechPipelineMixin, MacSpeechDriver):
         #: And so does an input mode a cancelled run left open: the next
         #: thing spoken is the user doing something else, not verse five.
         self._inputMode = None
-        # Reach the engine before draining anything: whatever it is rendering
-        # now is audio for an utterance already abandoned, and the next one
-        # cannot start until that response ends.
+        # Reach the engine: whatever it is rendering now is audio for an
+        # utterance already abandoned, and the next one cannot start until
+        # that response ends.  After the count, always -- `_render` relies on
+        # a cancel being counted before it is signalled.
         self._signalCancel()
         # And take the host away from what it is rendering.  The signal
         # alone only stops the audio; the response still takes as long as
