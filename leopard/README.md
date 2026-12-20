@@ -384,7 +384,7 @@ synthesizer list.
 
 ## Licence
 
-MIT, as with the rest of this repository and outspoken-nvda. It covers the driver, the loader
+MIT, as with the rest of this repository and outspoken-speech. It covers the driver, the loader
 and the shims — the work of making Apple's engine run somewhere it was never
 built to run — and **not the engine itself**, which is Apple's and is never
 distributed here.

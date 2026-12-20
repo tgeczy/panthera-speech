@@ -274,7 +274,7 @@ than leaving to be inferred.
 
 ## Sibling project
 
-[**outspoken-nvda**](https://github.com/tgeczy/outspoken-nvda) does the same
+[**outspoken-speech**](https://github.com/tgeczy/outspoken-speech) does the same
 job for the generation before this one — MacinTalk 1, 2, 3 and Pro, from 1984
 to 1994 — but by a completely different route: real 68k code under the Musashi
 CPU emulator. Different host, different era, its own repository.
